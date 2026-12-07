@@ -22,12 +22,14 @@ public class CleanupActivity extends SettingsScreen {
 
   private final Handler handler = new Handler(Looper.getMainLooper());
   private Switch enabledSwitch, aiSwitch;
-  private Button styleButton, providerButton, saveButton, clearKeyButton, testButton;
+  private Button styleButton, promptButton, providerButton, saveButton, clearKeyButton, testButton;
   private TextView serverStatus;
   private LinearLayout catalogRows;
   private EditText urlField, modelField, apiKeyField, notesField;
 
   private String selectedProvider = "rules";
+  private String savedSystemPrompt = "";
+  private String defaultSystemPrompt = "";
   private boolean hasSavedApiKey;
   private boolean visible;
   private boolean polling;
@@ -59,6 +61,7 @@ public class CleanupActivity extends SettingsScreen {
     column.addView(aiSwitch);
 
     styleButton = button("", this::chooseStyle);
+    promptButton = button("System prompt: Default (word-preserving)", this::editSystemPrompt);
     testButton = button("Test cleanup with sample dictation", this::runTest);
 
     enabledSwitch.setOnCheckedChangeListener(
@@ -310,6 +313,14 @@ public class CleanupActivity extends SettingsScreen {
   private void applyServerConfig(JSONObject cfg, boolean updateCatalog, boolean overwriteFields) {
     selectedProvider = cfg.optString("provider", "rules");
     hasSavedApiKey = cfg.optBoolean("has_api_key", false);
+    savedSystemPrompt = cfg.optString("system_prompt", "");
+    defaultSystemPrompt = cfg.optString("default_system_prompt", defaultSystemPrompt);
+    if (promptButton != null) {
+      promptButton.setText(
+          savedSystemPrompt.isBlank()
+              ? "System prompt: Default (word-preserving)"
+              : "System prompt: Custom (tap to edit)");
+    }
     if (overwriteFields) {
       urlField.setText(cfg.optString("base_url", ""));
       modelField.setText(cfg.optString("model", ""));
@@ -438,6 +449,68 @@ public class CleanupActivity extends SettingsScreen {
             }
           });
     }
+  }
+
+  private void editSystemPrompt() {
+    if (Prefs.endpoint(this).isBlank()) {
+      toast("Configure your Godseye server on the main screen first.");
+      return;
+    }
+    EditText editor = new EditText(this);
+    editor.setText(savedSystemPrompt.isBlank() ? defaultSystemPrompt : savedSystemPrompt);
+    editor.setHint("System prompt for AI cleanup…");
+    editor.setInputType(
+        InputType.TYPE_CLASS_TEXT
+            | InputType.TYPE_TEXT_FLAG_MULTI_LINE
+            | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
+    editor.setMinLines(6);
+    editor.setMaxLines(14);
+    editor.setTextSize(14);
+    editor.setPadding(dp(16), dp(12), dp(16), dp(12));
+    ScrollView scroll = new ScrollView(this);
+    scroll.addView(editor);
+    new AlertDialog.Builder(this)
+        .setTitle("Cleanup system prompt")
+        .setView(scroll)
+        .setPositiveButton(
+            "Save",
+            (d, w) -> saveSystemPrompt(editor.getText().toString().trim()))
+        .setNeutralButton(
+            "Reset default",
+            (d, w) -> saveSystemPrompt(""))
+        .setNegativeButton("Cancel", null)
+        .show();
+  }
+
+  private void saveSystemPrompt(String promptText) {
+    String effective = promptText.equals(defaultSystemPrompt.trim()) ? "" : promptText;
+    serverStatus.setText("Saving system prompt to Godseye…");
+    new Thread(
+            () -> {
+              try {
+                JSONObject payload = new JSONObject();
+                payload.put("system_prompt", effective);
+                RemoteTranscriber.updatePostprocessConfig(this, payload);
+                JSONObject refreshed = RemoteTranscriber.postprocessConfig(this);
+                runOnUiThread(
+                    () -> {
+                      if (!visible || isFinishing() || isDestroyed()) return;
+                      applyServerConfig(refreshed, true, false);
+                      toast(
+                          effective.isEmpty()
+                              ? "Reset to default word-preserving prompt"
+                              : "Custom system prompt saved");
+                    });
+              } catch (Exception e) {
+                runOnUiThread(
+                    () -> {
+                      if (!visible || isFinishing() || isDestroyed()) return;
+                      toast("Could not save system prompt. Check Godseye connection.");
+                    });
+              }
+            },
+            "hex-pp-prompt")
+        .start();
   }
 
   private void selectLocalOllamaModel(String modelId) {

@@ -149,6 +149,20 @@ class PromptAndGuardrailTests(unittest.TestCase):
             sanitize_llm_output('', 'Please send the deployment notes to the team before five.')
         with self.assertRaises(ValueError):
             sanitize_llm_output('Sure! Here is a long answer ' + ('blah ' * 100), 'What time is it today?')
+        # Must reject silent content-word deletion when no cancellation cue was spoken.
+        with self.assertRaises(ValueError):
+            sanitize_llm_output(
+                'Little Pump has blessed the timeline.',
+                'Enlightened cryptography scholar Little Pump has blessed the timeline today my friend.',
+            )
+        # Explicit cancellation cue ("actually no") allows shortening cleanly.
+        self.assertEqual(
+            sanitize_llm_output(
+                'Meet on Wednesday.',
+                'Meet on Monday or Tuesday at four pm actually no meet on Wednesday.',
+            ),
+            'Meet on Wednesday.',
+        )
 
     def test_validate_url_enforces_https_or_loopback(self):
         self.assertEqual(validate_url('https://api.groq.com/openai/v1/'), 'https://api.groq.com/openai/v1')
@@ -289,12 +303,23 @@ class ProviderAndServerIntegrationTests(unittest.TestCase):
                 self.assertEqual(req('POST', '/postprocess', '{"text":"hi"}', token='wrong', **{'Content-Type': 'application/json'})[0], 401)
                 self.assertEqual(req('POST', '/postprocess/pull', '{"model":"qwen2.5:3b"}', token='wrong', **{'Content-Type': 'application/json'})[0], 401)
 
-                # GET /postprocess returns the curated LLM catalog.
+                # GET /postprocess returns the curated LLM catalog and default system prompt.
                 status, initial_cfg = req('GET', '/postprocess')
                 self.assertEqual(status, 200)
                 catalog_ids = [m['id'] for m in initial_cfg['catalog']]
                 self.assertIn('qwen2.5:3b', catalog_ids)
                 self.assertIn('inkling-2-mini', catalog_ids)
+                self.assertIn('NEVER drop', initial_cfg['default_system_prompt'])
+                self.assertEqual(initial_cfg['system_prompt'], '')
+                # Custom system_prompt override persists and can be cleared back to default.
+                status, custom_cfg = req(
+                    'PUT', '/postprocess',
+                    json.dumps({'system_prompt': 'Keep every word verbatim and only add punctuation.'}),
+                    **{'Content-Type': 'application/json'},
+                )
+                self.assertEqual(status, 200)
+                self.assertEqual(custom_cfg['system_prompt'], 'Keep every word verbatim and only add punctuation.')
+                req('PUT', '/postprocess', json.dumps({'system_prompt': ''}), **{'Content-Type': 'application/json'})
                 # Invalid model tag rejected by /postprocess/pull.
                 self.assertEqual(
                     req('POST', '/postprocess/pull', '{"model":"bad name!"}', **{'Content-Type': 'application/json'})[0],
