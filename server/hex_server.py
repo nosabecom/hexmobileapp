@@ -166,7 +166,12 @@ def make_server(host, port, token, transcribe, model_name, store=None, customiza
                     return self.reply(400, {'error': 'Incomplete request'})
                 rms = validate_wav(data)
                 model_id = self.headers.get('X-Hex-Model', model_name)
-                text = '' if rms < 0.001 else (store(data, model_id) if store else transcribe(data))
+                transcript_style = self.headers.get('X-Hex-Transcript-Style')
+                language = self.headers.get('X-Hex-Language')
+                text = '' if rms < 0.001 else (
+                    store(data, model_id, transcript_style=transcript_style, language=language)
+                    if store else transcribe(data)
+                )
                 payload = {'text': text, 'server_ms': round((time.perf_counter()-started)*1000)}
                 if customizations is not None:
                     try:

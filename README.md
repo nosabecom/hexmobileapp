@@ -47,10 +47,14 @@ Keep your keyboard, tap a text field, and use the movable Hex bubble to dictate.
   Shared vocabulary pronunciation aliases also sync as phrase corrections.
   Cached rules and scripts run on the phone in both recognition modes, including
   offline. NewEra remains the source of truth.
-- Six checksum-verified server model downloads, including **Parakeet Unified
-  English** and **Cohere Transcribe**, using the same transcribe.cpp model family
-  and GGUF weights as desktop Hex. One model and its inference session stay resident
-  at a time. The server preloads the last prepared model at startup.
+- Eight checksum-verified server model downloads, including **Parakeet Unified
+  English**, **Cohere Transcribe 2.0** (2B, Apache 2.0), **Cohere Transcribe 2.0
+  Nano** (450M, Apache 2.0), and **Cohere Transcribe (03-2026)**, using the same
+  transcribe.cpp model family and GGUF weights as desktop Hex. Cohere Transcribe
+  2.0 and Nano support clean vs. verbatim transcripts, optional 14-language
+  auto-detection, and native energy-split long-form audio. One model and its
+  inference session stay resident at a time. The server preloads the last
+  prepared model at startup.
 - Focus-triggered preflight opens the server connection and warms the selected model
   before audio arrives. After idle, a synthetic silent warmup wakes the GPU.
 - Recording starts directly from the accessibility bubble. No temporary activity
@@ -60,8 +64,12 @@ Keep your keyboard, tap a text field, and use the movable Hex bubble to dictate.
 This is a first functional port of the interaction and visual language, not the
 full desktop application. The server transcribes after recording stops. Live
 streaming, provider-backed rewriting, recognition hints, and phone-local GGUF
-inference are not implemented. English is selected for server inference in this
-build. Model weights remain on the chosen server, not the phone.
+inference are not implemented. English is selected by default for server
+inference, with optional 14-language auto-detection and clean/verbatim transcript
+style on Cohere Transcribe 2.0 and 2.0 Nano. Model weights remain on the chosen
+server, not the phone (including Cohere Transcribe 2.0 Nano, since
+transcribe.cpp and sherpa-onnx do not yet ship an Android runtime for the
+cohere_v2 architecture).
 
 ![Bubble appearance settings](docs/appearance.png)
 

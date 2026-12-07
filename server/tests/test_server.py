@@ -14,11 +14,11 @@ from unittest.mock import patch, MagicMock
 from types import SimpleNamespace
 
 
-def wav(level=0, rate=16000):
+def wav(level=0, rate=16000, frames=1600):
     out = io.BytesIO()
     with wave.open(out, 'wb') as f:
         f.setnchannels(1); f.setsampwidth(2); f.setframerate(rate)
-        f.writeframes(struct.pack('<h', level) * 1600)
+        f.writeframes(struct.pack('<h', level) * frames)
     return out.getvalue()
 
 
@@ -63,8 +63,18 @@ class ModelStoreTests(unittest.TestCase):
     def test_only_verified_models_are_installed(self):
         with tempfile.TemporaryDirectory() as directory:
             store=ModelStore(directory)
-            self.assertEqual(len(store.catalog()),6)
-            self.assertTrue(all(not m['installed'] for m in store.catalog()))
+            catalog = store.catalog()
+            self.assertEqual(len(catalog), 8)
+            self.assertTrue(all(not m['installed'] for m in catalog))
+            by_id = {m['id']: m for m in catalog}
+            for model_id in ('cohere_transcribe_2', 'cohere_transcribe_2_nano'):
+                self.assertIn(model_id, by_id)
+                self.assertEqual(by_id[model_id]['transcript_styles'], ['clean', 'verbatim'])
+                self.assertTrue(by_id[model_id]['auto_language'])
+            self.assertEqual(by_id['parakeet_unified_en']['transcript_styles'], [])
+            self.assertFalse(by_id['parakeet_unified_en']['auto_language'])
+            self.assertEqual(by_id['cohere_transcribe']['transcript_styles'], [])
+            self.assertFalse(by_id['cohere_transcribe']['auto_language'])
             with self.assertRaises(ValueError): store.definition('../other')
 
     def test_checksum_failure_never_installs_partial_weights(self):
@@ -132,6 +142,97 @@ class PreparationTests(unittest.TestCase):
             r = c.getresponse(); self.assertIn(b'"ready": false', r.read()); c.close()
         finally:
             server.shutdown(); server.server_close(); thread.join()
+
+
+class CohereV2Tests(unittest.TestCase):
+    def test_long_form_style_and_auto_language_behavior(self):
+        with tempfile.TemporaryDirectory() as directory:
+            store = ModelStore(directory)
+            engines = []
+            def make_model(*args, **kwargs):
+                engine = MagicMock()
+                engine.session.return_value.run.return_value.text = 'clean words'
+                engines.append(engine)
+                return engine
+            long_audio = wav(1000, frames=16000 * 40)
+            with patch.dict(sys.modules, {'transcribe_cpp': SimpleNamespace(Model=make_model)}), patch.object(store, 'installed', return_value=True):
+                # Cohere 2.0 passes full 40s audio in one call, with clean style and auto language -> None.
+                self.assertEqual(store(long_audio, 'cohere_transcribe_2', transcript_style='clean', language='auto'), 'clean words')
+                run = engines[0].session.return_value.run
+                self.assertEqual(run.call_count, 2)  # 1 warmup + 1 full-length inference call
+                warmup_args, warmup_kwargs = run.call_args_list[0]
+                self.assertEqual(warmup_kwargs, {'language': 'en', 'timestamps': 'none'})
+                infer_args, infer_kwargs = run.call_args_list[1]
+                self.assertEqual(len(infer_args[0]), 16000 * 40)
+                self.assertEqual(infer_kwargs, {'language': None, 'timestamps': 'none', 'transcript_style': 'clean'})
+
+                # Cohere 2.0 Nano supports verbatim style and explicit language in one call.
+                self.assertEqual(store(long_audio, 'cohere_transcribe_2_nano', transcript_style='verbatim', language='fr'), 'clean words')
+                nano_run = engines[1].session.return_value.run
+                self.assertEqual(nano_run.call_count, 2)
+                self.assertEqual(len(nano_run.call_args_list[1].args[0]), 16000 * 40)
+                self.assertEqual(nano_run.call_args_list[1].kwargs, {'language': 'fr', 'timestamps': 'none', 'transcript_style': 'verbatim'})
+
+                # Existing models keep 30s chunking, ignore transcript_style, and fall back auto -> en.
+                self.assertEqual(store(long_audio, 'parakeet_unified_en', transcript_style='clean', language='auto'), 'clean words clean words')
+                parakeet_run = engines[2].session.return_value.run
+                self.assertEqual(parakeet_run.call_count, 3)  # 1 warmup + 2 chunks (30s + 10s)
+                self.assertEqual(len(parakeet_run.call_args_list[1].args[0]), 16000 * 30)
+                self.assertEqual(len(parakeet_run.call_args_list[2].args[0]), 16000 * 10)
+                self.assertEqual(parakeet_run.call_args_list[1].kwargs, {'language': 'en', 'timestamps': 'none'})
+                store.close()
+
+    def test_http_headers_and_models_catalog_for_cohere_v2(self):
+        import json as json_mod
+        with tempfile.TemporaryDirectory() as directory:
+            store = ModelStore(directory)
+            engine = MagicMock()
+            engine.session.return_value.run.return_value.text = 'hello there'
+            server = make_server('127.0.0.1', 0, 'test-only', None, 'parakeet_unified_en', store)
+            thread = threading.Thread(target=server.serve_forever, daemon=True); thread.start()
+            try:
+                c = http.client.HTTPConnection(*server.server_address)
+                c.request('GET', '/models', headers={'Authorization': 'Bearer test-only'})
+                r = c.getresponse(); body = json_mod.loads(r.read()); c.close()
+                self.assertEqual(r.status, 200)
+                ids = [m['id'] for m in body['models']]
+                self.assertIn('cohere_transcribe_2', ids)
+                self.assertIn('cohere_transcribe_2_nano', ids)
+
+                with patch.dict(sys.modules, {'transcribe_cpp': SimpleNamespace(Model=lambda *a, **kw: engine)}), patch.object(store, 'installed', return_value=True):
+                    c = http.client.HTTPConnection(*server.server_address)
+                    c.request('POST', '/transcribe', wav(1000), {
+                        'Authorization': 'Bearer test-only',
+                        'Content-Type': 'audio/wav',
+                        'X-Hex-Model': 'cohere_transcribe_2_nano',
+                        'X-Hex-Transcript-Style': 'clean',
+                        'X-Hex-Language': 'auto',
+                    })
+                    r = c.getresponse(); payload = json_mod.loads(r.read()); c.close()
+                    self.assertEqual(r.status, 200)
+                    self.assertEqual(payload['text'], 'hello there')
+                    self.assertEqual(
+                        engine.session.return_value.run.call_args.kwargs,
+                        {'language': None, 'timestamps': 'none', 'transcript_style': 'clean'},
+                    )
+
+                    # Invalid style and invalid language fail cleanly with 400.
+                    for bad_headers in (
+                        {'X-Hex-Transcript-Style': 'invalid'},
+                        {'X-Hex-Language': 'klingon'},
+                    ):
+                        c = http.client.HTTPConnection(*server.server_address)
+                        c.request('POST', '/transcribe', wav(1000), {
+                            'Authorization': 'Bearer test-only',
+                            'Content-Type': 'audio/wav',
+                            'X-Hex-Model': 'cohere_transcribe_2',
+                            **bad_headers,
+                        })
+                        r = c.getresponse(); r.read(); c.close()
+                        self.assertEqual(r.status, 400)
+                    store.close()
+            finally:
+                server.shutdown(); server.server_close(); thread.join()
 
 
 if __name__ == '__main__': unittest.main()

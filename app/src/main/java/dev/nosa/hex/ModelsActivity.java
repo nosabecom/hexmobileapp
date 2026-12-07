@@ -114,7 +114,9 @@ public class ModelsActivity extends HexActivity {
     String key =
         models.toString()
             + Prefs.get(this).getString("model", "parakeet_unified_en")
-            + Prefs.local(this);
+            + Prefs.local(this)
+            + Prefs.transcriptStyle(this)
+            + Prefs.autoLanguage(this);
     if (key.equals(rendered)) return;
     rendered = key;
     rows.removeAllViews();
@@ -160,6 +162,50 @@ public class ModelsActivity extends HexActivity {
       action.setText(active ? "●  Active" : installed ? "Use" : "Download");
       action.setEnabled(!active && !progress.startsWith("Downloading"));
       card.addView(action);
+      JSONArray styles = m.optJSONArray("transcript_styles");
+      boolean supportsStyles = styles != null && styles.length() > 1;
+      boolean supportsAutoLang = m.optBoolean("auto_language", false);
+      if (active && (supportsStyles || supportsAutoLang)) {
+        if (supportsStyles) {
+          Switch clean = new Switch(this);
+          clean.setText("Clean transcript");
+          clean.setTextColor(Color.WHITE);
+          clean.setPadding(0, dp(10), 0, dp(2));
+          clean.setChecked("clean".equals(Prefs.transcriptStyle(this)));
+          card.addView(clean);
+          card.addView(
+              text(
+                  "Removes filler words and false starts. Turn off for verbatim.",
+                  13,
+                  0xffaaaaaa));
+          clean.setOnCheckedChangeListener(
+              (b, checked) -> {
+                Prefs.get(this)
+                    .edit()
+                    .putString("transcriptStyle", checked ? "clean" : "verbatim")
+                    .apply();
+                render(models);
+              });
+        }
+        if (supportsAutoLang) {
+          Switch autoLang = new Switch(this);
+          autoLang.setText("Auto-detect language");
+          autoLang.setTextColor(Color.WHITE);
+          autoLang.setPadding(0, dp(6), 0, dp(2));
+          autoLang.setChecked(Prefs.autoLanguage(this));
+          card.addView(autoLang);
+          card.addView(
+              text(
+                  "Detects across 14 supported languages. Turn off to force English.",
+                  13,
+                  0xffaaaaaa));
+          autoLang.setOnCheckedChangeListener(
+              (b, checked) -> {
+                Prefs.get(this).edit().putBoolean("autoLanguage", checked).apply();
+                render(models);
+              });
+        }
+      }
       action.setOnClickListener(
           v -> {
             if (installed) {

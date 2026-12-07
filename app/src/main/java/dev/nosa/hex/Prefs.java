@@ -31,4 +31,13 @@ final class Prefs {
   static int bubbleTransparency(Context c) {
     return Math.max(0, Math.min(70, get(c).getInt("bubbleTransparency", 30)));
   }
+
+  static String transcriptStyle(Context c) {
+    String style = get(c).getString("transcriptStyle", "clean");
+    return "verbatim".equals(style) ? "verbatim" : "clean";
+  }
+
+  static boolean autoLanguage(Context c) {
+    return get(c).getBoolean("autoLanguage", false);
+  }
 }

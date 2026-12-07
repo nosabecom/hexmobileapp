@@ -39,10 +39,13 @@ SOFTWARE.
 
 # Model runtime
 
-The server installs transcribe.cpp v0.4.1 (https://github.com/handy-computer/transcribe.cpp).
-Runtime and model weights retain their respective upstream licenses. Model downloads
-are optional, pinned to revisions, and SHA-256 verified. No model weights are bundled
-in the Android APK. Consult the linked Hugging Face model cards before redistribution.
+The server installs transcribe.cpp v0.6.0 (https://github.com/handy-computer/transcribe.cpp),
+which includes support for Cohere Transcribe 2.0 (`CohereLabs/cohere-transcribe-2.0`)
+and Cohere Transcribe 2.0 Nano (`CohereLabs/cohere-transcribe-2.0-nano`), both
+licensed Apache-2.0. Runtime and model weights retain their respective upstream
+licenses. Model downloads are optional, pinned to revisions, and SHA-256
+verified. No model weights are bundled in the Android APK. Consult the linked
+Hugging Face model cards before redistribution.
 
 # Transformation runtime and bundler
 

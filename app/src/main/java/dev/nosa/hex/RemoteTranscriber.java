@@ -113,6 +113,8 @@ final class RemoteTranscriber {
     try {
       conn.setRequestMethod("POST");
       conn.setRequestProperty("X-Hex-Model", model);
+      conn.setRequestProperty("X-Hex-Transcript-Style", Prefs.transcriptStyle(c));
+      conn.setRequestProperty("X-Hex-Language", Prefs.autoLanguage(c) ? "auto" : "en");
       conn.setDoOutput(true);
       conn.setRequestProperty("Content-Type", "audio/wav");
       conn.setFixedLengthStreamingMode(wav.length);
