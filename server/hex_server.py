@@ -15,6 +15,7 @@ import time
 import wave
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from customizations import CustomizationStore, MAX_SETTINGS_BYTES
+from postprocess import PostProcessor, MAX_CONFIG_BYTES, MAX_POSTPROCESS_TEXT_BYTES
 
 MAX_BYTES = 16000 * 2 * 120 + 44
 
@@ -47,7 +48,7 @@ def validate_wav(data):
         raise ValueError("Invalid WAV") from error
 
 
-def make_server(host, port, token, transcribe, model_name, store=None, customizations=None):
+def make_server(host, port, token, transcribe, model_name, store=None, customizations=None, postprocessor=None):
     gate = threading.Lock()
 
     class Handler(BaseHTTPRequestHandler):
@@ -76,6 +77,27 @@ def make_server(host, port, token, transcribe, model_name, store=None, customiza
                 return False
             return True
 
+        def read_json(self, max_bytes):
+            if self.headers.get('Transfer-Encoding'):
+                self.reply(400, {'error': 'Use Content-Length'})
+                return None
+            try:
+                length = int(self.headers.get('Content-Length', '0'))
+            except ValueError:
+                self.reply(400, {'error': 'Invalid Content-Length'})
+                return None
+            if not 2 <= length <= max_bytes:
+                self.reply(413, {'error': 'Request body too large or empty'})
+                return None
+            if self.headers.get('Content-Type', '').split(';')[0] != 'application/json':
+                self.reply(415, {'error': 'Expected application/json'})
+                return None
+            body = self.rfile.read(length)
+            if len(body) != length:
+                self.reply(400, {'error': 'Incomplete request'})
+                return None
+            return json.loads(body)
+
         def do_GET(self):
             if not self.authorized():
                 return
@@ -84,16 +106,36 @@ def make_server(host, port, token, transcribe, model_name, store=None, customiza
                     return self.reply(200, customizations.snapshot())
                 except (OSError, ValueError):
                     return self.reply(503, {'error': 'Customizations unavailable'})
+            if self.path == '/postprocess' and postprocessor is not None:
+                return self.reply(200, postprocessor.public_config(detect_ollama=True))
             if self.path == '/models' and store is not None:
                 return self.reply(200, {'models': store.catalog()})
             if self.path != '/health':
                 return self.reply(404, {'error': 'Not found'})
-            self.reply(200, {'model': store.loaded if store else model_name,
-                             'ready': store.loaded is not None if store else True})
+            payload = {'model': store.loaded if store else model_name,
+                       'ready': store.loaded is not None if store else True}
+            if postprocessor is not None:
+                cfg = postprocessor.public_config(detect_ollama=False)
+                payload['postprocess_provider'] = cfg['provider']
+                payload['postprocess_ready'] = cfg['ai_configured']
+            self.reply(200, payload)
 
         def do_PUT(self):
             if not self.authorized():
                 return
+            if self.path == '/postprocess' and postprocessor is not None:
+                self.close_connection = True
+                try:
+                    data = self.read_json(MAX_CONFIG_BYTES)
+                    if data is None:
+                        return
+                    return self.reply(200, postprocessor.update(data))
+                except (ValueError, UnicodeError) as error:
+                    return self.reply(400, {'error': str(error) or 'Invalid post-processing settings'})
+                except (TimeoutError, ConnectionError):
+                    return self.reply(408, {'error': 'Upload timed out'})
+                except OSError:
+                    return self.reply(503, {'error': 'Could not save post-processing settings'})
             if self.path != '/customizations' or customizations is None:
                 return self.reply(404, {'error': 'Not found'})
             # A connection with an unread body cannot be reused safely.
@@ -121,6 +163,26 @@ def make_server(host, port, token, transcribe, model_name, store=None, customiza
         def do_POST(self):
             if not self.authorized():
                 return
+            if self.path == '/postprocess' and postprocessor is not None:
+                self.close_connection = True
+                try:
+                    data = self.read_json(MAX_POSTPROCESS_TEXT_BYTES)
+                    if data is None:
+                        return
+                    if not isinstance(data, dict) or not isinstance(data.get('text'), str):
+                        return self.reply(400, {'error': 'Expected {"text": "..."}'})
+                    style = data.get('style')
+                    vocabulary = None
+                    if customizations is not None:
+                        try:
+                            vocabulary = customizations.snapshot().get('vocabulary')
+                        except (OSError, ValueError):
+                            pass
+                    return self.reply(200, postprocessor.clean(data['text'], vocabulary=vocabulary, style=style))
+                except (ValueError, UnicodeError):
+                    return self.reply(400, {'error': 'Invalid JSON request'})
+                except (TimeoutError, ConnectionError):
+                    return self.reply(408, {'error': 'Request timed out'})
             if self.path == '/prepare' and store is not None:
                 if self.headers.get('Transfer-Encoding') or self.headers.get('Content-Length', '0') != '0':
                     self.close_connection = True
@@ -128,6 +190,8 @@ def make_server(host, port, token, transcribe, model_name, store=None, customiza
                 started = time.perf_counter()
                 try:
                     model_id = self.headers.get('X-Hex-Model', model_name)
+                    if postprocessor is not None:
+                        postprocessor.warm_in_background()
                     loaded = store.prepare(model_id)
                     return self.reply(200, {'ready': True, 'model': model_id, 'loaded': loaded,
                                            'prepare_ms': round((time.perf_counter()-started)*1000)})
@@ -168,16 +232,34 @@ def make_server(host, port, token, transcribe, model_name, store=None, customiza
                 model_id = self.headers.get('X-Hex-Model', model_name)
                 transcript_style = self.headers.get('X-Hex-Transcript-Style')
                 language = self.headers.get('X-Hex-Language')
-                text = '' if rms < 0.001 else (
+                raw_text = '' if rms < 0.001 else (
                     store(data, model_id, transcript_style=transcript_style, language=language)
                     if store else transcribe(data)
                 )
-                payload = {'text': text, 'server_ms': round((time.perf_counter()-started)*1000)}
+                cust_snapshot = None
                 if customizations is not None:
                     try:
-                        payload['customizations'] = customizations.snapshot()
+                        cust_snapshot = customizations.snapshot()
                     except (OSError, ValueError):
                         pass  # Keep dictation available if the settings file needs attention.
+                text = raw_text
+                postprocess_flag = self.headers.get('X-Hex-Postprocess', '').strip().lower() in ('1', 'true', 'yes')
+                postprocess_result = None
+                if postprocess_flag and postprocessor is not None and raw_text:
+                    style = self.headers.get('X-Hex-Postprocess-Style', '').strip().lower() or None
+                    vocabulary = cust_snapshot.get('vocabulary') if cust_snapshot else None
+                    postprocess_result = postprocessor.clean(raw_text, vocabulary=vocabulary, style=style)
+                    text = postprocess_result['text']
+                payload = {'text': text, 'server_ms': round((time.perf_counter()-started)*1000)}
+                if postprocess_result is not None:
+                    payload['raw_text'] = raw_text
+                    payload['postprocessed'] = postprocess_result['postprocessed']
+                    payload['postprocess_backend'] = postprocess_result['backend']
+                    payload['postprocess_ms'] = postprocess_result['postprocess_ms']
+                    if postprocess_result['error']:
+                        payload['postprocess_error'] = postprocess_result['error']
+                if cust_snapshot is not None:
+                    payload['customizations'] = cust_snapshot
                 self.reply(200, payload)
             except ValueError as error:
                 self.reply(400, {'error': str(error)})
@@ -201,6 +283,12 @@ def main():
     parser.add_argument('--backend', default='auto', choices=['auto','cpu','vulkan','cuda'])
     parser.add_argument('--token-file', type=Path, default=Path('.server-token'))
     parser.add_argument('--customizations-file', type=Path, default=Path('.desktop-customizations.json'))
+    parser.add_argument('--postprocess-file', type=Path, default=Path('.postprocess.json'))
+    parser.add_argument('--llm-provider', default=os.environ.get('HEX_LLM_PROVIDER'))
+    parser.add_argument('--llm-url', default=os.environ.get('HEX_LLM_URL'))
+    parser.add_argument('--llm-model', default=os.environ.get('HEX_LLM_MODEL'))
+    parser.add_argument('--llm-api-key-file', type=Path, default=None)
+    parser.add_argument('--llm-timeout', type=float, default=None)
     args = parser.parse_args()
     if not args.token_file.exists():
         fd = os.open(args.token_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
@@ -209,15 +297,29 @@ def main():
     token = args.token_file.read_text().strip()
     if len(token) < 24:
         raise SystemExit('Server token must be at least 24 characters')
+    llm_api_key = os.environ.get('HEX_LLM_API_KEY')
+    if args.llm_api_key_file is not None:
+        llm_api_key = args.llm_api_key_file.read_text(encoding='utf-8').strip()
+    postprocessor = PostProcessor(
+        args.postprocess_file,
+        defaults={
+            'provider': args.llm_provider,
+            'base_url': args.llm_url,
+            'model': args.llm_model,
+            'api_key': llm_api_key,
+            'timeout_s': args.llm_timeout,
+        },
+    )
     from model_store import ModelStore
     store = ModelStore(args.models_dir, args.backend)
     server = make_server(args.host, args.port, token, None, args.model, store,
-                         CustomizationStore(args.customizations_file))
+                         CustomizationStore(args.customizations_file), postprocessor)
     def prewarm():
         try:
             store.prepare(store.preferred(args.model))
         except Exception:
             logging.exception('Startup model preparation failed; retry from the app')
+        postprocessor.warm_in_background()
     threading.Thread(target=prewarm, daemon=True).start()
     print(f'Hex server ready on {args.host}:{args.port}, model {args.model}, {args.backend}', flush=True)
     try:

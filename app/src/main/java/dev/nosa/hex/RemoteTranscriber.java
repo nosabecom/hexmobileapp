@@ -7,6 +7,9 @@ import java.nio.charset.StandardCharsets;
 import org.json.JSONObject;
 
 final class RemoteTranscriber {
+  record TranscriptResult(
+      String text, String rawText, boolean postprocessed, String backend, String error) {}
+
   private static boolean preparing;
   private static long lastPrepare;
   private static String preparedKey = "";
@@ -87,7 +90,59 @@ final class RemoteTranscriber {
   static String health(Context c) throws Exception {
     HttpURLConnection conn = connect(c, "/health");
     try {
-      return "Connected · " + new JSONObject(read(conn)).getString("model");
+      JSONObject json = new JSONObject(read(conn));
+      String summary = "Connected · " + json.getString("model");
+      if (json.optBoolean("postprocess_ready")) {
+        String provider = json.optString("postprocess_provider", "");
+        if (!provider.isEmpty()) summary += " · AI cleanup (" + provider + ")";
+      }
+      return summary;
+    } finally {
+      conn.disconnect();
+    }
+  }
+
+  static JSONObject postprocessConfig(Context c) throws Exception {
+    HttpURLConnection conn = connect(c, "/postprocess");
+    try {
+      return new JSONObject(read(conn));
+    } finally {
+      conn.disconnect();
+    }
+  }
+
+  static JSONObject updatePostprocessConfig(Context c, JSONObject config) throws Exception {
+    HttpURLConnection conn = connect(c, "/postprocess");
+    try {
+      byte[] body = config.toString().getBytes(StandardCharsets.UTF_8);
+      conn.setRequestMethod("PUT");
+      conn.setDoOutput(true);
+      conn.setRequestProperty("Content-Type", "application/json");
+      conn.setFixedLengthStreamingMode(body.length);
+      try (OutputStream out = conn.getOutputStream()) {
+        out.write(body);
+      }
+      return new JSONObject(read(conn));
+    } finally {
+      conn.disconnect();
+    }
+  }
+
+  static JSONObject postprocess(Context c, String text, String style) throws Exception {
+    HttpURLConnection conn = connect(c, "/postprocess");
+    try {
+      JSONObject payload = new JSONObject();
+      payload.put("text", text);
+      if (style != null && !style.isBlank()) payload.put("style", style);
+      byte[] body = payload.toString().getBytes(StandardCharsets.UTF_8);
+      conn.setRequestMethod("POST");
+      conn.setDoOutput(true);
+      conn.setRequestProperty("Content-Type", "application/json");
+      conn.setFixedLengthStreamingMode(body.length);
+      try (OutputStream out = conn.getOutputStream()) {
+        out.write(body);
+      }
+      return new JSONObject(read(conn));
     } finally {
       conn.disconnect();
     }
@@ -108,6 +163,10 @@ final class RemoteTranscriber {
   }
 
   static String transcribe(Context c, byte[] wav, String model) throws Exception {
+    return transcribeDetailed(c, wav, model).text();
+  }
+
+  static TranscriptResult transcribeDetailed(Context c, byte[] wav, String model) throws Exception {
     String server = Prefs.endpoint(c);
     HttpURLConnection conn = connect(c, "/transcribe");
     try {
@@ -115,6 +174,9 @@ final class RemoteTranscriber {
       conn.setRequestProperty("X-Hex-Model", model);
       conn.setRequestProperty("X-Hex-Transcript-Style", Prefs.transcriptStyle(c));
       conn.setRequestProperty("X-Hex-Language", Prefs.autoLanguage(c) ? "auto" : "en");
+      boolean ai = Prefs.postprocessEnabled(c) && Prefs.postprocessAi(c);
+      conn.setRequestProperty("X-Hex-Postprocess", ai ? "1" : "0");
+      if (ai) conn.setRequestProperty("X-Hex-Postprocess-Style", Prefs.postprocessStyle(c));
       conn.setDoOutput(true);
       conn.setRequestProperty("Content-Type", "audio/wav");
       conn.setFixedLengthStreamingMode(wav.length);
@@ -127,7 +189,13 @@ final class RemoteTranscriber {
         try { Customizations.accept(c, settings, server); }
         catch (org.json.JSONException ignored) { /* Keep the last valid snapshot. */ }
       }
-      return response.getString("text");
+      String text = response.getString("text");
+      String raw = response.has("raw_text") ? response.optString("raw_text", text) : text;
+      boolean postprocessed = response.optBoolean("postprocessed", false);
+      String backend = response.optString("postprocess_backend", "");
+      String error = response.isNull("postprocess_error") ? null : response.optString("postprocess_error", null);
+      if (error != null && error.isBlank()) error = null;
+      return new TranscriptResult(text, raw, postprocessed, backend, error);
     } finally {
       conn.disconnect();
     }

@@ -92,6 +92,7 @@ public class MainActivity extends HexActivity {
                 .setNegativeButton("Cancel", null)
                 .show());
     button("Transcription models", () -> startActivity(new Intent(this, ModelsActivity.class)));
+    button("Transcript cleanup", () -> startActivity(new Intent(this, CleanupActivity.class)));
     button("Bubble appearance", () -> startActivity(new Intent(this, AppearanceActivity.class)));
     button("Transcript history", () -> startActivity(new Intent(this, HistoryActivity.class)));
     button("NewEra customizations", () -> startActivity(new Intent(this, CustomizationsActivity.class)));

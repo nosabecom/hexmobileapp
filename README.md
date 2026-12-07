@@ -42,6 +42,13 @@ Keep your keyboard, tap a text field, and use the movable Hex bubble to dictate.
 - **Transcript history** saves completed dictations on the phone, including words
   that could not be inserted. Search, read the full text, copy, share, inspect the
   original before customizations, and delete individual entries or clear history.
+- **Transcript cleanup (post-processing)** turns raw speech transcripts into what you
+  actually meant to say — fixing misheard words (using your synced NewEra vocabulary),
+  verbal fillers, stutters, false starts, self-corrections, punctuation, and formatting.
+  Runs on Godseye with a local LLM (Ollama, `llama-server`, or LM Studio) or any
+  OpenAI-compatible / Anthropic HTTPS API, with automatic offline rule-based cleanup as
+  a fast fallback so words are never lost. Configure style, provider, and preview live
+  samples in **Transcript cleanup**. See [post-processing](docs/post-processing.md).
 - **NewEra customizations** syncs desktop modes, corrections, ordered built-in
   transformations, and the actual custom TypeScript/JavaScript transformations.
   Shared vocabulary pronunciation aliases also sync as phrase corrections.
@@ -63,13 +70,12 @@ Keep your keyboard, tap a text field, and use the movable Hex bubble to dictate.
 
 This is a first functional port of the interaction and visual language, not the
 full desktop application. The server transcribes after recording stops. Live
-streaming, provider-backed rewriting, recognition hints, and phone-local GGUF
-inference are not implemented. English is selected by default for server
-inference, with optional 14-language auto-detection and clean/verbatim transcript
-style on Cohere Transcribe 2.0 and 2.0 Nano. Model weights remain on the chosen
-server, not the phone (including Cohere Transcribe 2.0 Nano, since
-transcribe.cpp and sherpa-onnx do not yet ship an Android runtime for the
-cohere_v2 architecture).
+streaming, recognition hints, and phone-local GGUF inference are not
+implemented. English is selected by default for server inference, with optional
+14-language auto-detection and clean/verbatim transcript style on Cohere
+Transcribe 2.0 and 2.0 Nano. Model weights remain on the chosen server, not the
+phone (including Cohere Transcribe 2.0 Nano, since transcribe.cpp and
+sherpa-onnx do not yet ship an Android runtime for the cohere_v2 architecture).
 
 ![Bubble appearance settings](docs/appearance.png)
 

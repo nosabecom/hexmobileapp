@@ -40,4 +40,17 @@ final class Prefs {
   static boolean autoLanguage(Context c) {
     return get(c).getBoolean("autoLanguage", false);
   }
+
+  static boolean postprocessEnabled(Context c) {
+    return get(c).getBoolean("postprocessEnabled", true);
+  }
+
+  static boolean postprocessAi(Context c) {
+    return get(c).getBoolean("postprocessAi", true);
+  }
+
+  static String postprocessStyle(Context c) {
+    String style = get(c).getString("postprocessStyle", "natural");
+    return ("light".equals(style) || "polished".equals(style)) ? style : "natural";
+  }
 }

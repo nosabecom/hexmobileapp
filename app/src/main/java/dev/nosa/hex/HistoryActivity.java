@@ -122,7 +122,7 @@ public class HistoryActivity extends SettingsScreen {
             }
             case "Share" -> startActivity(Intent.createChooser(new Intent(Intent.ACTION_SEND)
                 .setType("text/plain").putExtra(Intent.EXTRA_TEXT, entry.text()), "Share transcript"));
-            case "View original" -> new AlertDialog.Builder(this).setTitle("Before customizations")
+            case "View original" -> new AlertDialog.Builder(this).setTitle("Raw transcript (before cleanup)")
                 .setMessage(entry.original()).setPositiveButton("Copy original", (a, b) ->
                     MainActivity.copyTranscript(this, entry.original())).setNegativeButton("Close", null).show();
             case "Delete" -> new AlertDialog.Builder(this).setTitle("Delete transcript?")
