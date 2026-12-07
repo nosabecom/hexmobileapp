@@ -8,34 +8,52 @@ import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.SurroundingText;
 import java.util.Objects;
 
-/** Uses the editor's input connection when accessibility hides its selection. */
+/** Uses the editor's input connection when accessibility hides focus or selection. */
 @TargetApi(33)
 final class EditorInput extends InputMethod {
   private static final int CONTEXT = 4096;
+  private final Runnable onStateChanged;
   private long generation;
 
   record Snapshot(long generation, AccessibilityInputConnection connection, SurroundingText text) {}
 
-  EditorInput(AccessibilityService service) {
+  EditorInput(AccessibilityService service, Runnable onStateChanged) {
     super(service);
+    this.onStateChanged = onStateChanged;
   }
 
   @Override
   public void onStartInput(EditorInfo info, boolean restarting) {
     super.onStartInput(info, restarting);
     generation++;
+    onStateChanged.run();
   }
 
   @Override
   public void onFinishInput() {
     super.onFinishInput();
     generation++;
+    onStateChanged.run();
   }
 
-  Snapshot capture(AccessibilityNodeInfo node) {
+  boolean isEligible(String foregroundPackage) {
     EditorInfo info = getCurrentInputEditorInfo();
-    if (!getCurrentInputStarted() || info == null || !BubbleService.eligible(node)
-        || !Objects.equals(info.packageName, String.valueOf(node.getPackageName()))) return null;
+    return getCurrentInputStarted()
+        && info != null
+        && getCurrentInputConnection() != null
+        && EditorFocus.isEligibleInput(info.packageName, info.inputType, foregroundPackage);
+  }
+
+  Snapshot capture(AccessibilityNodeInfo node, String foregroundPackage) {
+    EditorInfo info = getCurrentInputEditorInfo();
+    if (!getCurrentInputStarted() || info == null) return null;
+    if (node != null) {
+      if (!BubbleService.eligible(node)
+          || !Objects.equals(info.packageName, String.valueOf(node.getPackageName()))
+          || EditorFocus.isPasswordInputType(info.inputType)) return null;
+    } else if (!EditorFocus.isEligibleInput(info.packageName, info.inputType, foregroundPackage)) {
+      return null;
+    }
     AccessibilityInputConnection connection = getCurrentInputConnection();
     if (connection == null) return null;
     SurroundingText text = connection.getSurroundingText(CONTEXT, CONTEXT, 0);
@@ -45,9 +63,14 @@ final class EditorInput extends InputMethod {
     return new Snapshot(generation, connection, text);
   }
 
-  BubbleService.Insertion insert(AccessibilityNodeInfo node, Snapshot snapshot, String transcript) {
-    if (snapshot == null || snapshot.generation() != generation) return BubbleService.Insertion.REJECTED;
-    Snapshot current = capture(node);
+  BubbleService.Insertion insert(
+      AccessibilityNodeInfo node,
+      String foregroundPackage,
+      Snapshot snapshot,
+      String transcript) {
+    if (snapshot == null || snapshot.generation() != generation)
+      return BubbleService.Insertion.REJECTED;
+    Snapshot current = capture(node, foregroundPackage);
     if (current == null || current.generation() != snapshot.generation()
         || !sameText(snapshot.text(), current.text())) return BubbleService.Insertion.REJECTED;
     SurroundingText before = snapshot.text();

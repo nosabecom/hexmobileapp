@@ -703,6 +703,72 @@ public class DictationTest {
   }
 
   @Test
+  public void continuousContentUpdatesDoNotStarveBubbleVisibility() throws Exception {
+    focus("Password field");
+    waitFor(() -> !BubbleService.instance.isBubbleVisible(), 4000);
+    openEditorMode("eventFlood");
+    waitFor(() -> BubbleService.instance.isBubbleVisible(), 4000);
+    begin();
+    deliver("Nosa");
+    waitFor(() -> text("First field").equals("Hello Nosa"), 3000);
+  }
+
+  private void hiddenAccessibilityEditor() throws Exception {
+    Assume.assumeTrue(Build.VERSION.SDK_INT >= 33);
+    openEditorMode("hiddenAccessibility");
+    AccessibilityNodeInfo field = find("First field");
+    assertNotNull(field);
+    assertFalse(BubbleService.eligible(field));
+    field.recycle();
+    waitFor(
+        () -> {
+          boolean[] ready = {false};
+          instrumentation.runOnMainSync(
+              () -> {
+                var input = BubbleService.instance.getInputMethod();
+                ready[0] =
+                    input != null
+                        && input.getCurrentInputStarted()
+                        && input.getCurrentInputConnection() != null;
+              });
+          return ready[0];
+        },
+        4000);
+  }
+
+  @Test
+  public void hiddenAccessibilityEditorShowsBubbleInsertsAndRecoversViaInputConnection()
+      throws Exception {
+    hiddenAccessibilityEditor();
+    waitFor(() -> BubbleService.instance.isBubbleVisible(), 4000);
+    begin();
+    deliver("Nosa");
+    waitFor(() -> text("First field").equals("Hello Nosa"), 3000);
+    assertNull(MainActivity.pendingTranscript);
+
+    selectFirst(6, 10);
+    MainActivity.pendingTranscript = "Recovered";
+    instrumentation.runOnMainSync(() -> BubbleService.instance.retryTranscript());
+    waitFor(() -> text("First field").equals("Hello Recovered"), 3000);
+    assertNull(MainActivity.pendingTranscript);
+
+    focus("Password field");
+    waitFor(() -> !BubbleService.instance.isBubbleVisible(), 4000);
+  }
+
+  @Test
+  public void hiddenAccessibilityChangedFieldDoesNotReceiveTranscript() throws Exception {
+    hiddenAccessibilityEditor();
+    waitFor(() -> BubbleService.instance.isBubbleVisible(), 4000);
+    begin();
+    focus("Second field");
+    deliver("Saved words");
+    assertEquals("Hello world", text("First field"));
+    assertEquals("", text("Second field"));
+    assertEquals("Saved words", MainActivity.pendingTranscript);
+  }
+
+  @Test
   public void changedFieldNeverReceivesOldTranscript() throws Exception {
     begin();
     focus("Second field");

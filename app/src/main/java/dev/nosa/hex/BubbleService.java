@@ -8,6 +8,7 @@ import android.os.*;
 import android.view.*;
 import android.view.accessibility.*;
 import android.widget.*;
+import java.util.ArrayDeque;
 import java.util.Objects;
 
 public class BubbleService extends AccessibilityService {
@@ -46,15 +47,24 @@ public class BubbleService extends AccessibilityService {
           hide();
         }
       };
-  private final Runnable refresh = this::updateFocus;
+  private final EditorFocus.RefreshScheduler refreshScheduler =
+      new EditorFocus.RefreshScheduler();
+  private final Runnable refresh =
+      () -> {
+        refreshScheduler.markFired();
+        updateFocus();
+      };
 
   @Override
   protected void onServiceConnected() {
     instance = this;
     if (Build.VERSION.SDK_INT >= 33) {
       var info = getServiceInfo();
-      info.flags |= android.accessibilityservice.AccessibilityServiceInfo.FLAG_INPUT_METHOD_EDITOR;
-      setServiceInfo(info);
+      if (info != null) {
+        info.flags |=
+            android.accessibilityservice.AccessibilityServiceInfo.FLAG_INPUT_METHOD_EDITOR;
+        setServiceInfo(info);
+      }
     }
     registerReceiver(screenOff, new IntentFilter(Intent.ACTION_SCREEN_OFF));
     wm = getSystemService(WindowManager.class);
@@ -65,26 +75,134 @@ public class BubbleService extends AccessibilityService {
   @Override
   @android.annotation.TargetApi(33)
   public android.accessibilityservice.InputMethod onCreateInputMethod() {
-    return new EditorInput(this);
+    return new EditorInput(this, this::scheduleRefresh);
   }
 
   private EditorInput.Snapshot captureInput(AccessibilityNodeInfo node) {
     if (Build.VERSION.SDK_INT < 33 || !(getInputMethod() instanceof EditorInput input)) return null;
-    return input.capture(node);
+    return input.capture(node, node == null ? foregroundAppPackage() : null);
+  }
+
+  private boolean hasEligibleInput() {
+    return Build.VERSION.SDK_INT >= 33
+        && getInputMethod() instanceof EditorInput input
+        && input.isEligible(foregroundAppPackage());
+  }
+
+  void scheduleRefresh() {
+    long delay = refreshScheduler.schedule(SystemClock.uptimeMillis());
+    if (delay < 0) return;
+    handler.removeCallbacks(refresh);
+    handler.postDelayed(refresh, delay);
   }
 
   @Override
   public void onAccessibilityEvent(AccessibilityEvent e) {
-    handler.removeCallbacks(refresh);
-    handler.postDelayed(refresh, 120);
+    scheduleRefresh();
+  }
+
+  private AccessibilityNodeInfo resolveFocused(AccessibilityNodeInfo node) {
+    if (node == null || eligible(node) || isBlockedNode(node)) return node;
+    ArrayDeque<AccessibilityNodeInfo> queue = new ArrayDeque<>();
+    for (int i = 0; i < node.getChildCount(); i++) {
+      AccessibilityNodeInfo child = node.getChild(i);
+      if (child != null) queue.add(child);
+    }
+    AccessibilityNodeInfo match = null;
+    int visited = 0;
+    while (!queue.isEmpty() && visited < 64) {
+      AccessibilityNodeInfo current = queue.remove();
+      visited++;
+      if (match == null
+          && (eligible(current) || (isBlockedNode(current) && current.isFocused()))) {
+        match = current;
+        continue;
+      }
+      if (match == null) {
+        for (int i = 0; i < current.getChildCount() && visited + queue.size() < 64; i++) {
+          AccessibilityNodeInfo child = current.getChild(i);
+          if (child != null) queue.add(child);
+        }
+      }
+      current.recycle();
+    }
+    while (!queue.isEmpty()) queue.remove().recycle();
+    if (match != null) {
+      node.recycle();
+      return match;
+    }
+    return node;
   }
 
   private AccessibilityNodeInfo focused() {
+    AccessibilityNodeInfo direct = resolveFocused(findFocus(AccessibilityNodeInfo.FOCUS_INPUT));
+    if (eligible(direct) || isBlockedNode(direct)) return direct;
+    AccessibilityNodeInfo fallback = direct;
+
+    var windows = getWindows();
+    if (windows != null) {
+      try {
+        for (boolean focusedOnly : new boolean[] {true, false}) {
+          for (AccessibilityWindowInfo window : windows) {
+            if (window.getType() != AccessibilityWindowInfo.TYPE_APPLICATION) continue;
+            if (focusedOnly ? !window.isFocused() : (window.isFocused() || !window.isActive()))
+              continue;
+            AccessibilityNodeInfo root = window.getRoot();
+            if (root == null) continue;
+            AccessibilityNodeInfo candidate =
+                resolveFocused(root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT));
+            root.recycle();
+            if (eligible(candidate) || isBlockedNode(candidate)) {
+              if (fallback != null) fallback.recycle();
+              return candidate;
+            }
+            if (fallback == null) fallback = candidate;
+            else if (candidate != null) candidate.recycle();
+          }
+        }
+      } finally {
+        for (AccessibilityWindowInfo window : windows) window.recycle();
+      }
+    }
+
     AccessibilityNodeInfo root = getRootInActiveWindow();
-    if (root == null) return null;
-    AccessibilityNodeInfo result = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
-    root.recycle();
-    return result;
+    if (root != null) {
+      AccessibilityNodeInfo candidate =
+          resolveFocused(root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT));
+      root.recycle();
+      if (eligible(candidate) || isBlockedNode(candidate)) {
+        if (fallback != null) fallback.recycle();
+        return candidate;
+      }
+      if (fallback == null) fallback = candidate;
+      else if (candidate != null) candidate.recycle();
+    }
+    return fallback;
+  }
+
+  private String foregroundAppPackage() {
+    var windows = getWindows();
+    if (windows == null) return null;
+    String activePkg = null;
+    boolean sawFocusedApp = false;
+    try {
+      for (AccessibilityWindowInfo window : windows) {
+        if (window.getType() != AccessibilityWindowInfo.TYPE_APPLICATION) continue;
+        boolean focusedWindow = window.isFocused();
+        if (focusedWindow) sawFocusedApp = true;
+        AccessibilityNodeInfo root = window.getRoot();
+        if (root == null) continue;
+        CharSequence pkg = root.getPackageName();
+        root.recycle();
+        if (pkg == null || pkg.length() == 0) continue;
+        String name = pkg.toString();
+        if (focusedWindow) return name;
+        if (window.isActive() && activePkg == null) activePkg = name;
+      }
+    } finally {
+      for (AccessibilityWindowInfo window : windows) window.recycle();
+    }
+    return sawFocusedApp ? null : activePkg;
   }
 
   private static int selection(AccessibilityNodeInfo node, boolean start) {
@@ -97,6 +215,13 @@ public class BubbleService extends AccessibilityService {
     return node.isShowingHintText() || node.getText() == null ? "" : node.getText().toString();
   }
 
+  static boolean isBlockedNode(AccessibilityNodeInfo node) {
+    return node != null
+        && (node.isPassword()
+            || EditorFocus.isSelfPackage(node.getPackageName())
+            || (node.isEditable() && !node.isEnabled()));
+  }
+
   static boolean eligible(AccessibilityNodeInfo node) {
     return node != null
         && node.isEditable()
@@ -104,8 +229,7 @@ public class BubbleService extends AccessibilityService {
         && node.isVisibleToUser()
         && node.isFocused()
         && !node.isPassword()
-        && !"dev.nosa.hex"
-            .contentEquals(node.getPackageName() == null ? "" : node.getPackageName());
+        && !EditorFocus.isSelfPackage(node.getPackageName());
   }
 
   private void updateFocus() {
@@ -116,7 +240,7 @@ public class BubbleService extends AccessibilityService {
     }
     if (busy) return;
     AccessibilityNodeInfo node = focused();
-    boolean show = eligible(node);
+    boolean show = eligible(node) || (!isBlockedNode(node) && hasEligibleInput());
     if (node != null) node.recycle();
     if (show) show();
     else hide();
@@ -314,19 +438,26 @@ public class BubbleService extends AccessibilityService {
 
   private boolean captureTarget(boolean newRecording) {
     AccessibilityNodeInfo node = focused();
-    if (!eligible(node)) {
+    if (eligible(node)) {
+      if (newRecording) clearRecording();
+      clearTarget();
+      target = node;
+      original = fieldText(node);
+      start = selection(node, true);
+      end = selection(node, false);
+      replaceStart = start;
+      replaceEnd = end;
+      if (!validSelection(original, start, end)) inputSnapshot = captureInput(node);
+    } else if (!isBlockedNode(node) && hasEligibleInput()) {
+      if (node != null) node.recycle();
+      if (newRecording) clearRecording();
+      clearTarget();
+      start = end = replaceStart = replaceEnd = -1;
+      inputSnapshot = captureInput(null);
+    } else {
       if (node != null) node.recycle();
       return false;
     }
-    if (newRecording) clearRecording();
-    clearTarget();
-    target = node;
-    original = fieldText(node);
-    start = selection(node, true);
-    end = selection(node, false);
-    replaceStart = start;
-    replaceEnd = end;
-    if (!validSelection(original, start, end)) inputSnapshot = captureInput(node);
     busy = true;
     starting = true;
     generation = SystemClock.elapsedRealtimeNanos();
@@ -413,18 +544,23 @@ public class BubbleService extends AccessibilityService {
     if (!busy) return;
     boolean inserted = false;
     AccessibilityNodeInfo current = focused();
-    if (transcript != null
-        && !transcript.isBlank()
-        && eligible(current)
-        && target != null
-        && target.refresh()
-        && current.equals(target)
-        && Objects.equals(original, fieldText(current))
-        && selection(current, true) == start
-        && selection(current, false) == end) {
-      inserted = (validSelection(original, replaceStart, replaceEnd)
-          ? insertAtSelection(current, replaceStart, replaceEnd, transcript)
-          : insertWithInput(current, inputSnapshot, transcript)) == Insertion.CONFIRMED;
+    if (transcript != null && !transcript.isBlank()) {
+      if (target != null
+          && eligible(current)
+          && target.refresh()
+          && current.equals(target)
+          && Objects.equals(original, fieldText(current))
+          && selection(current, true) == start
+          && selection(current, false) == end) {
+        inserted = (validSelection(original, replaceStart, replaceEnd)
+            ? insertAtSelection(current, replaceStart, replaceEnd, transcript)
+            : insertWithInput(current, inputSnapshot, transcript)) == Insertion.CONFIRMED;
+      } else if (target == null
+          && inputSnapshot != null
+          && !isBlockedNode(current)
+          && hasEligibleInput()) {
+        inserted = insertWithInput(null, inputSnapshot, transcript) == Insertion.CONFIRMED;
+      }
     }
     if (retryAudio != null && transcript != null && !transcript.isBlank())
       retryEdit = inserted && retryEdit != null ? retryEdit.inserted(transcript) : null;
@@ -452,7 +588,7 @@ public class BubbleService extends AccessibilityService {
       AccessibilityNodeInfo node, EditorInput.Snapshot snapshot, String transcript) {
     if (Build.VERSION.SDK_INT < 33 || !(getInputMethod() instanceof EditorInput input))
       return Insertion.REJECTED;
-    return input.insert(node, snapshot, transcript);
+    return input.insert(node, node == null ? foregroundAppPackage() : null, snapshot, transcript);
   }
 
   private Insertion insertAtCursor(AccessibilityNodeInfo node, String transcript) {
@@ -488,25 +624,36 @@ public class BubbleService extends AccessibilityService {
     }
     AccessibilityNodeInfo current = focused();
     try {
-      if (!eligible(current)) {
+      if (eligible(current)) {
+        Insertion result = insertAtCursor(current, text);
+        if (result == Insertion.CONFIRMED) {
+          MainActivity.pendingTranscript = null;
+          message("Transcript pasted.");
+        } else {
+          // Clipboard use is limited to this explicit recovery gesture, never automatic dictation.
+          MainActivity.copyTranscript(this, text);
+          boolean pasted =
+              result == Insertion.REJECTED
+                  && current.performAction(AccessibilityNodeInfo.ACTION_PASTE);
+          MainActivity.pendingTranscript = text;
+          message(
+              pasted
+                  ? "Paste requested. Your transcript is also copied if needed."
+                  : "Transcript copied. Use Paste in this field.");
+        }
+      } else if (!isBlockedNode(current) && hasEligibleInput()) {
+        Insertion result = insertWithInput(null, captureInput(null), text);
+        if (result == Insertion.CONFIRMED) {
+          MainActivity.pendingTranscript = null;
+          message("Transcript pasted.");
+        } else {
+          MainActivity.copyTranscript(this, text);
+          MainActivity.pendingTranscript = text;
+          message("Transcript copied. Use Paste in this field.");
+        }
+      } else {
         message("Focus a text field, then hold Hex to paste.");
         return;
-      }
-      Insertion result = insertAtCursor(current, text);
-      if (result == Insertion.CONFIRMED) {
-        MainActivity.pendingTranscript = null;
-        message("Transcript pasted.");
-      } else {
-        // Clipboard use is limited to this explicit recovery gesture, never automatic dictation.
-        MainActivity.copyTranscript(this, text);
-        boolean pasted =
-            result == Insertion.REJECTED
-                && current.performAction(AccessibilityNodeInfo.ACTION_PASTE);
-        MainActivity.pendingTranscript = text;
-        message(
-            pasted
-                ? "Paste requested. Your transcript is also copied if needed."
-                : "Transcript copied. Use Paste in this field.");
       }
       refreshRecovery();
     } finally {
@@ -530,7 +677,7 @@ public class BubbleService extends AccessibilityService {
     starting = false;
     clearTarget();
     state("✦");
-    handler.postDelayed(refresh, 150);
+    scheduleRefresh();
   }
 
   private void clearTarget() {
@@ -568,6 +715,7 @@ public class BubbleService extends AccessibilityService {
   public void onDestroy() {
     Prefs.get(this).unregisterOnSharedPreferenceChangeListener(appearanceListener);
     unregisterReceiver(screenOff);
+    refreshScheduler.clear();
     handler.removeCallbacksAndMessages(null);
     DictationService.cancelCapture();
     clearRecording();

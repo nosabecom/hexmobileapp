@@ -2,10 +2,14 @@ package dev.nosa.hexfixture;
 
 import android.app.Activity;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.text.InputType;
 import android.widget.*;
 
 public class FieldsActivity extends Activity {
+  private final Handler handler = new Handler(Looper.getMainLooper());
+  private Runnable ticker;
   private TextView lifecycle;
   private int resumes, pauses;
 
@@ -48,6 +52,10 @@ public class FieldsActivity extends Activity {
             super.onInitializeAccessibilityNodeInfo(info);
             if ("hiddenCursor".equals(mode) || "hiddenCursorNoInput".equals(mode))
               info.setTextSelection(-1, -1);
+            if ("hiddenAccessibility".equals(mode)) {
+              info.setEditable(false);
+              info.setVisibleToUser(false);
+            }
           }
 
           @Override
@@ -90,8 +98,26 @@ public class FieldsActivity extends Activity {
               .hideSoftInputFromWindow(done.getWindowToken(), 0);
         });
     layout.addView(done);
+    if ("eventFlood".equals(mode)) {
+      TextView feed = new TextView(this);
+      feed.setContentDescription("Live feed");
+      layout.addView(feed);
+      int[] ticks = {0};
+      ticker =
+          () -> {
+            feed.setText("Live update " + (++ticks[0]));
+            handler.postDelayed(ticker, 40);
+          };
+      handler.postDelayed(ticker, 40);
+    }
     setContentView(layout);
     first.requestFocus();
     first.setSelection(6, 11);
+  }
+
+  @Override
+  protected void onDestroy() {
+    if (ticker != null) handler.removeCallbacks(ticker);
+    super.onDestroy();
   }
 }
