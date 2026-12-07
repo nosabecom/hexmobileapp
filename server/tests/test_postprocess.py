@@ -287,6 +287,19 @@ class ProviderAndServerIntegrationTests(unittest.TestCase):
                 self.assertEqual(req('GET', '/postprocess', token='wrong')[0], 401)
                 self.assertEqual(req('PUT', '/postprocess', '{}', token='wrong', **{'Content-Type': 'application/json'})[0], 401)
                 self.assertEqual(req('POST', '/postprocess', '{"text":"hi"}', token='wrong', **{'Content-Type': 'application/json'})[0], 401)
+                self.assertEqual(req('POST', '/postprocess/pull', '{"model":"qwen2.5:3b"}', token='wrong', **{'Content-Type': 'application/json'})[0], 401)
+
+                # GET /postprocess returns the curated LLM catalog.
+                status, initial_cfg = req('GET', '/postprocess')
+                self.assertEqual(status, 200)
+                catalog_ids = [m['id'] for m in initial_cfg['catalog']]
+                self.assertIn('qwen2.5:3b', catalog_ids)
+                self.assertIn('inkling-2-mini', catalog_ids)
+                # Invalid model tag rejected by /postprocess/pull.
+                self.assertEqual(
+                    req('POST', '/postprocess/pull', '{"model":"bad name!"}', **{'Content-Type': 'application/json'})[0],
+                    400,
+                )
 
                 # Configure OpenAI-compatible mock LLM via PUT /postprocess.
                 cfg_body = json.dumps({

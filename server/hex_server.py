@@ -181,6 +181,20 @@ def make_server(host, port, token, transcribe, model_name, store=None, customiza
         def do_POST(self):
             if not self.authorized():
                 return
+            if self.path == '/postprocess/pull' and postprocessor is not None:
+                self.close_connection = True
+                try:
+                    data = self.read_json(4096)
+                    if data is None:
+                        return
+                    if not isinstance(data, dict) or not isinstance(data.get('model'), str):
+                        return self.reply(400, {'error': 'Expected {"model": "..."}'})
+                    postprocessor.pull_ollama_model(data['model'])
+                    return self.reply(200, {'status': 'Requested', 'model': data['model'].strip()})
+                except (ValueError, UnicodeError) as error:
+                    return self.reply(400, {'error': str(error) or 'Invalid model name'})
+                except (TimeoutError, ConnectionError):
+                    return self.reply(408, {'error': 'Request timed out'})
             if self.path == '/postprocess' and postprocessor is not None:
                 self.close_connection = True
                 try:

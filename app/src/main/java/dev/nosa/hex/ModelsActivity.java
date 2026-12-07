@@ -11,7 +11,7 @@ import org.json.*;
 /** A live catalog from the selected host; installed and active are distinct states. */
 public class ModelsActivity extends HexActivity {
   private LinearLayout rows;
-  private TextView status;
+  private TextView status, cleanupSummary;
   private final Handler handler = new Handler(Looper.getMainLooper());
   private boolean visible, loading;
   private String rendered = "";
@@ -59,6 +59,29 @@ public class ModelsActivity extends HexActivity {
     rows = new LinearLayout(this);
     rows.setOrientation(LinearLayout.VERTICAL);
     column.addView(rows);
+    column.addView(text("POST-PROCESSING MODEL", 12, 0xffaaaaaa));
+    LinearLayout cleanupCard = new LinearLayout(this);
+    cleanupCard.setOrientation(LinearLayout.VERTICAL);
+    cleanupCard.setPadding(dp(18), dp(12), dp(18), dp(14));
+    GradientDrawable cleanupBg = new GradientDrawable();
+    cleanupBg.setColor(0xff171717);
+    cleanupBg.setCornerRadius(dp(14));
+    cleanupBg.setStroke(dp(1), 0xff303030);
+    cleanupCard.setBackground(cleanupBg);
+    LinearLayout.LayoutParams cp = new LinearLayout.LayoutParams(-1, -2);
+    cp.bottomMargin = dp(12);
+    column.addView(cleanupCard, cp);
+    TextView cleanupTitle = text("Transcript cleanup AI", 18, Color.WHITE);
+    cleanupTitle.setTypeface(null, Typeface.BOLD);
+    cleanupCard.addView(cleanupTitle);
+    cleanupSummary = text("Checking cleanup model…", 14, 0xffaaaaaa);
+    cleanupCard.addView(cleanupSummary);
+    Button manageCleanup = new Button(this);
+    manageCleanup.setAllCaps(false);
+    manageCleanup.setText("Choose or download cleanup model");
+    manageCleanup.setOnClickListener(
+        v -> startActivity(new android.content.Intent(this, CleanupActivity.class)));
+    cleanupCard.addView(manageCleanup);
     column.addView(
         text(
             "Downloads stay on your server. This first build transcribes after you stop recording;"
@@ -89,9 +112,18 @@ public class ModelsActivity extends HexActivity {
             () -> {
               try {
                 JSONArray models = RemoteTranscriber.models(this);
+                JSONObject pp = null;
+                try {
+                  pp = RemoteTranscriber.postprocessConfig(this);
+                } catch (Exception ignored) {
+                }
+                final JSONObject ppFinal = pp;
                 runOnUiThread(
                     () -> {
-                      if (visible) render(models);
+                      if (visible) {
+                        render(models);
+                        renderCleanupSummary(ppFinal);
+                      }
                     });
               } catch (Exception e) {
                 runOnUiThread(
@@ -108,6 +140,29 @@ public class ModelsActivity extends HexActivity {
               }
             })
         .start();
+  }
+
+  void renderCleanupSummary(JSONObject pp) {
+    if (cleanupSummary == null) return;
+    if (!Prefs.postprocessEnabled(this)) {
+      cleanupSummary.setText("Cleanup is turned off on this phone.");
+      return;
+    }
+    if (!Prefs.postprocessAi(this)) {
+      cleanupSummary.setText("Using built-in rule cleanup only.");
+      return;
+    }
+    if (pp != null && pp.optBoolean("ai_configured", false)) {
+      cleanupSummary.setText(
+          "Active: "
+              + pp.optString("model", "")
+              + " ("
+              + pp.optString("provider", "")
+              + ") · style: "
+              + Prefs.postprocessStyle(this));
+    } else {
+      cleanupSummary.setText("No AI cleanup model active yet (using rules fallback).");
+    }
   }
 
   void render(JSONArray models) {

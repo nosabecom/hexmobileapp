@@ -149,6 +149,25 @@ final class RemoteTranscriber {
     }
   }
 
+  static void pullPostprocessModel(Context c, String model) throws Exception {
+    HttpURLConnection conn = connect(c, "/postprocess/pull");
+    try {
+      JSONObject payload = new JSONObject();
+      payload.put("model", model);
+      byte[] body = payload.toString().getBytes(StandardCharsets.UTF_8);
+      conn.setRequestMethod("POST");
+      conn.setDoOutput(true);
+      conn.setRequestProperty("Content-Type", "application/json");
+      conn.setFixedLengthStreamingMode(body.length);
+      try (OutputStream out = conn.getOutputStream()) {
+        out.write(body);
+      }
+      read(conn);
+    } finally {
+      conn.disconnect();
+    }
+  }
+
   static void syncCustomizations(Context c) throws Exception {
     String server = Prefs.endpoint(c);
     HttpURLConnection conn = connect(c, "/customizations");

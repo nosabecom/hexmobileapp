@@ -24,6 +24,45 @@ DEFAULT_URLS = {
     'rules': '',
 }
 
+LLM_CATALOG = [
+    dict(
+        id='qwen2.5:3b',
+        name='Qwen 2.5 3B',
+        size='1.9 GB',
+        detail='Recommended for 8 GB GPU · ~110 tok/s · strong self-corrections · fits with Cohere 2.0',
+    ),
+    dict(
+        id='llama3.2:3b',
+        name='Llama 3.2 3B',
+        size='2.0 GB',
+        detail='Natural English phrasing · ~110 tok/s · fits with Cohere 2.0',
+    ),
+    dict(
+        id='qwen3:4b',
+        name='Qwen 3 4B',
+        size='2.5 GB',
+        detail='Strong instruction following · no-think mode · fits with Cohere 2.0',
+    ),
+    dict(
+        id='gemma3:4b',
+        name='Gemma 3 4B',
+        size='3.3 GB',
+        detail='Google 4B · best alongside Parakeet or 12+ GB VRAM',
+    ),
+    dict(
+        id='qwen2.5:1.5b',
+        name='Qwen 2.5 1.5B',
+        size='1.0 GB',
+        detail='Fastest local (~185 tok/s) · simpler edits, minimal VRAM',
+    ),
+    dict(
+        id='inkling-2-mini',
+        name='Inkling 2 Mini (26B MoE)',
+        size='19.5 GB',
+        detail='Thinking Machines · requires 24+ GB VRAM/RAM (use API on 8 GB hosts)',
+    ),
+]
+
 # Pure hesitation fillers safe for deterministic removal.
 FILLER_WORDS = {'um', 'umm', 'ummm', 'uh', 'uhh', 'uhhh', 'er', 'erm', 'ah', 'ahh', 'hmm', 'hm'}
 
@@ -518,6 +557,8 @@ class PostProcessor:
         self.path = Path(path) if path is not None else None
         self.lock = threading.Lock()
         self._warm_lock = threading.Lock()
+        self._pull_lock = threading.Lock()
+        self._pull_progress = {}
         self._last_warm = 0.0
         self._config = self._load(defaults or {})
 
@@ -599,6 +640,104 @@ class PostProcessor:
             'custom_instructions': custom_instructions,
         }
 
+    def ollama_catalog(self, detected=None):
+        with self.lock:
+            cfg = dict(self._config)
+        installed_set = set(detected or [])
+        with self._pull_lock:
+            progress = dict(self._pull_progress)
+
+        def is_installed(tag):
+            return tag in installed_set or (':' not in tag and f'{tag}:latest' in installed_set)
+
+        def is_active(tag):
+            if cfg['provider'] != 'ollama' or not cfg['model']:
+                return False
+            cur = cfg['model']
+            return cur == tag or (':' not in tag and cur == f'{tag}:latest') or (':' not in cur and f'{cur}:latest' == tag)
+
+        items = []
+        known = set()
+        for entry in LLM_CATALOG:
+            tag = entry['id']
+            known.add(tag)
+            if ':' not in tag:
+                known.add(f'{tag}:latest')
+            items.append({
+                'id': tag,
+                'name': entry['name'],
+                'size': entry['size'],
+                'detail': entry['detail'],
+                'installed': is_installed(tag),
+                'active': is_active(tag),
+                'download': progress.get(tag),
+            })
+        for tag in (detected or []):
+            if tag in known:
+                continue
+            items.append({
+                'id': tag,
+                'name': tag,
+                'size': 'Installed',
+                'detail': 'Local Ollama model on your server',
+                'installed': True,
+                'active': is_active(tag),
+                'download': progress.get(tag),
+            })
+        return items
+
+    def pull_ollama_model(self, model_id):
+        if not isinstance(model_id, str) or not re.fullmatch(r'[A-Za-z0-9._:/-]{1,128}', model_id.strip()):
+            raise ValueError('Invalid Ollama model name')
+        model_id = model_id.strip()
+        with self.lock:
+            cfg = dict(self._config)
+        ollama_url = cfg['base_url'] if cfg['provider'] == 'ollama' and cfg['base_url'] else DEFAULT_URLS['ollama']
+        url = validate_url(ollama_url, required=True)
+        parsed = urlparse(url)
+        if parsed.hostname not in LOOPBACK_HOSTS:
+            raise ValueError('Ollama model downloads are only allowed on localhost')
+        with self._pull_lock:
+            current = self._pull_progress.get(model_id)
+            if current and current.startswith('Downloading'):
+                return
+            self._pull_progress[model_id] = 'Downloading…'
+
+        def _run():
+            try:
+                endpoint = url if url.endswith('/api/pull') else f'{url}/api/pull'
+                body = json.dumps({'name': model_id, 'stream': True}).encode('utf-8')
+                req = urllib.request.Request(
+                    endpoint,
+                    data=body,
+                    headers={'Content-Type': 'application/json', 'Accept': 'application/x-ndjson'},
+                    method='POST',
+                )
+                with _HTTP_OPENER.open(req, timeout=600) as resp:
+                    for raw_line in resp:
+                        line = raw_line.decode('utf-8', errors='replace').strip()
+                        if not line:
+                            continue
+                        try:
+                            event = json.loads(line)
+                        except ValueError:
+                            continue
+                        if event.get('error'):
+                            raise ValueError(str(event['error']))
+                        total = event.get('total') or 0
+                        completed = event.get('completed') or 0
+                        if total > 0:
+                            pct = min(100, int(completed * 100 // total))
+                            with self._pull_lock:
+                                self._pull_progress[model_id] = f'Downloading {pct}%'
+                with self._pull_lock:
+                    self._pull_progress[model_id] = None
+            except Exception:
+                with self._pull_lock:
+                    self._pull_progress[model_id] = 'Download failed; tap to retry'
+
+        threading.Thread(target=_run, daemon=True).start()
+
     def public_config(self, detect_ollama=True):
         with self.lock:
             cfg = dict(self._config)
@@ -615,6 +754,7 @@ class PostProcessor:
             'custom_instructions': cfg['custom_instructions'],
             'ai_configured': ai_configured,
             'detected_ollama_models': detected,
+            'catalog': self.ollama_catalog(detected),
         }
 
     def update(self, incoming):

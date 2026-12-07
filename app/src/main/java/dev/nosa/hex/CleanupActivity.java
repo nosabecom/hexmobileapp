@@ -2,7 +2,11 @@ package dev.nosa.hex;
 
 import android.app.AlertDialog;
 import android.graphics.Color;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.text.InputType;
 import android.text.method.PasswordTransformationMethod;
 import android.view.View;
@@ -16,14 +20,20 @@ public class CleanupActivity extends SettingsScreen {
       "Um, hey, can we, like, meet on Tuesday? Actually no, make that Wednesday at three thirty pm,"
           + " uh, to go over the the project.";
 
+  private final Handler handler = new Handler(Looper.getMainLooper());
   private Switch enabledSwitch, aiSwitch;
-  private Button styleButton, providerButton, ollamaModelsButton, saveButton, clearKeyButton, testButton;
+  private Button styleButton, providerButton, saveButton, clearKeyButton, testButton;
   private TextView serverStatus;
+  private LinearLayout catalogRows;
   private EditText urlField, modelField, apiKeyField, notesField;
 
   private String selectedProvider = "rules";
   private boolean hasSavedApiKey;
+  private boolean visible;
+  private boolean polling;
+  private String renderedCatalog = "";
   private List<String> detectedOllamaModels = new ArrayList<>();
+  private final Runnable pollCatalog = () -> loadServerConfig(true);
 
   @Override
   public void onCreate(Bundle state) {
@@ -49,6 +59,7 @@ public class CleanupActivity extends SettingsScreen {
     column.addView(aiSwitch);
 
     styleButton = button("", this::chooseStyle);
+    testButton = button("Test cleanup with sample dictation", this::runTest);
 
     enabledSwitch.setOnCheckedChangeListener(
         (v, value) -> {
@@ -61,11 +72,14 @@ public class CleanupActivity extends SettingsScreen {
           refreshLocalControls();
         });
 
-    label("SERVER AI ENGINE", 12, 0xffb3adb9);
+    label("LOCAL CLEANUP MODELS (OLLAMA ON SERVER)", 12, 0xffb3adb9);
     serverStatus = label("Checking server…", 14, 0xffa7bfff);
+    catalogRows = new LinearLayout(this);
+    catalogRows.setOrientation(LinearLayout.VERTICAL);
+    column.addView(catalogRows);
+
+    label("ADVANCED / CLOUD API ENGINE", 12, 0xffb3adb9);
     providerButton = button("Provider: Built-in rules only", this::chooseProvider);
-    ollamaModelsButton = button("Pick local Ollama model", this::chooseOllamaModel);
-    ollamaModelsButton.setVisibility(View.GONE);
 
     urlField =
         field(
@@ -95,7 +109,6 @@ public class CleanupActivity extends SettingsScreen {
     saveButton = button("Save server AI settings", () -> saveServerConfig(false));
     clearKeyButton = button("Clear saved API key", () -> saveServerConfig(true));
     clearKeyButton.setVisibility(View.GONE);
-    testButton = button("Test cleanup with sample dictation", this::runTest);
 
     label(
         "Synced NewEra vocabulary terms are shared with the cleanup model to fix misheard names and"
@@ -108,7 +121,20 @@ public class CleanupActivity extends SettingsScreen {
 
     refreshLocalControls();
     refreshProviderFields();
-    loadServerConfig();
+  }
+
+  @Override
+  public void onResume() {
+    super.onResume();
+    visible = true;
+    loadServerConfig(false);
+  }
+
+  @Override
+  public void onPause() {
+    visible = false;
+    handler.removeCallbacks(pollCatalog);
+    super.onPause();
   }
 
   private EditText field(String hint, String value, int inputType, boolean singleLine) {
@@ -166,13 +192,6 @@ public class CleanupActivity extends SettingsScreen {
             : "API key (optional for local models)");
     clearKeyButton.setVisibility(
         usesLlm && hasSavedApiKey && !"ollama".equals(selectedProvider) ? View.VISIBLE : View.GONE);
-    if ("ollama".equals(selectedProvider) && !detectedOllamaModels.isEmpty()) {
-      ollamaModelsButton.setVisibility(View.VISIBLE);
-      ollamaModelsButton.setText(
-          "Pick local Ollama model (" + detectedOllamaModels.size() + " installed)");
-    } else {
-      ollamaModelsButton.setVisibility(View.GONE);
-    }
   }
 
   private void chooseStyle() {
@@ -206,9 +225,9 @@ public class CleanupActivity extends SettingsScreen {
       "Ollama (local on Godseye)",
       "llama-server (local GGUF on Godseye)",
       "LM Studio (local on Godseye)",
-      "Groq API (fast cloud)",
+      "Groq API (ultra-fast cloud)",
       "OpenAI API",
-      "OpenRouter API",
+      "OpenRouter API (hosts Inkling 2 Mini & more)",
       "Google Gemini (OpenAI-compatible)",
       "Anthropic API",
       "Built-in rules only (no AI)"
@@ -245,26 +264,7 @@ public class CleanupActivity extends SettingsScreen {
     refreshProviderFields();
   }
 
-  private void chooseOllamaModel() {
-    if (detectedOllamaModels.isEmpty()) return;
-    String[] models = detectedOllamaModels.toArray(new String[0]);
-    new AlertDialog.Builder(this)
-        .setTitle("Installed Ollama models on Godseye")
-        .setItems(
-            models,
-            (dialog, which) -> {
-              modelField.setText(models[which]);
-              selectedProvider = "ollama";
-              if (urlField.getText().toString().isBlank()) {
-                urlField.setText("http://127.0.0.1:11434");
-              }
-              refreshProviderFields();
-            })
-        .setNegativeButton("Cancel", null)
-        .show();
-  }
-
-  private void loadServerConfig() {
+  private void loadServerConfig(boolean catalogOnly) {
     if (Prefs.endpoint(this).isBlank()) {
       serverStatus.setText(
           "No Godseye server configured yet. Basic offline cleanup works on your phone; configure"
@@ -272,25 +272,33 @@ public class CleanupActivity extends SettingsScreen {
       saveButton.setEnabled(false);
       return;
     }
-    serverStatus.setText("Loading server cleanup settings…");
-    saveButton.setEnabled(false);
+    if (polling) return;
+    polling = true;
+    if (!catalogOnly) {
+      serverStatus.setText("Loading server cleanup settings…");
+      saveButton.setEnabled(false);
+    }
     new Thread(
             () -> {
               try {
                 JSONObject cfg = RemoteTranscriber.postprocessConfig(this);
                 runOnUiThread(
                     () -> {
-                      if (isFinishing() || isDestroyed()) return;
-                      applyServerConfig(cfg, true);
+                      polling = false;
+                      if (!visible || isFinishing() || isDestroyed()) return;
+                      applyServerConfig(cfg, true, !catalogOnly);
                       saveButton.setEnabled(true);
                     });
               } catch (Exception e) {
                 runOnUiThread(
                     () -> {
-                      if (isFinishing() || isDestroyed()) return;
-                      serverStatus.setText(
-                          "Could not reach Godseye's /postprocess endpoint. Update and restart"
-                              + " hex_server.py on Godseye, and check Tailscale.");
+                      polling = false;
+                      if (!visible || isFinishing() || isDestroyed()) return;
+                      if (!catalogOnly) {
+                        serverStatus.setText(
+                            "Could not reach Godseye's /postprocess endpoint. Update and restart"
+                                + " hex_server.py on Godseye, and check Tailscale.");
+                      }
                       saveButton.setEnabled(true);
                     });
               }
@@ -299,14 +307,16 @@ public class CleanupActivity extends SettingsScreen {
         .start();
   }
 
-  private void applyServerConfig(JSONObject cfg, boolean updateDetected) {
+  private void applyServerConfig(JSONObject cfg, boolean updateCatalog, boolean overwriteFields) {
     selectedProvider = cfg.optString("provider", "rules");
     hasSavedApiKey = cfg.optBoolean("has_api_key", false);
-    urlField.setText(cfg.optString("base_url", ""));
-    modelField.setText(cfg.optString("model", ""));
-    apiKeyField.setText("");
-    notesField.setText(cfg.optString("custom_instructions", ""));
-    if (updateDetected) {
+    if (overwriteFields) {
+      urlField.setText(cfg.optString("base_url", ""));
+      modelField.setText(cfg.optString("model", ""));
+      apiKeyField.setText("");
+      notesField.setText(cfg.optString("custom_instructions", ""));
+    }
+    if (updateCatalog) {
       detectedOllamaModels = new ArrayList<>();
       JSONArray detected = cfg.optJSONArray("detected_ollama_models");
       if (detected != null) {
@@ -315,6 +325,7 @@ public class CleanupActivity extends SettingsScreen {
           if (!name.isEmpty()) detectedOllamaModels.add(name);
         }
       }
+      renderCatalog(cfg.optJSONArray("catalog"));
     }
     boolean ready = cfg.optBoolean("ai_configured", false);
     String summary;
@@ -322,18 +333,147 @@ public class CleanupActivity extends SettingsScreen {
       summary = "Connected · Active AI: " + selectedProvider + " (" + cfg.optString("model", "") + ")";
     } else if (!detectedOllamaModels.isEmpty()) {
       summary =
-          "Connected · Local Ollama detected on Godseye ("
+          "Connected · Local Ollama detected ("
               + detectedOllamaModels.size()
-              + " model"
-              + (detectedOllamaModels.size() == 1 ? "" : "s")
-              + "). Pick Ollama above to enable local AI cleanup.";
+              + " installed). Tap Use on any model below.";
     } else {
       summary =
-          "Connected · Using built-in rules only. Choose Ollama (local) or an API provider above"
-              + " for full Wispr-style AI cleanup.";
+          "Connected · Using built-in rules only. Download a local Ollama model below or pick a"
+              + " cloud API.";
     }
     serverStatus.setText(summary);
     refreshProviderFields();
+  }
+
+  private void renderCatalog(JSONArray catalog) {
+    if (catalog == null) return;
+    String key = catalog.toString();
+    boolean anyDownloading = false;
+    for (int i = 0; i < catalog.length(); i++) {
+      JSONObject m = catalog.optJSONObject(i);
+      if (m != null && !m.isNull("download") && m.optString("download", "").startsWith("Downloading")) {
+        anyDownloading = true;
+        break;
+      }
+    }
+    if (anyDownloading && visible) {
+      handler.removeCallbacks(pollCatalog);
+      handler.postDelayed(pollCatalog, 2500);
+    }
+    if (key.equals(renderedCatalog)) return;
+    renderedCatalog = key;
+    catalogRows.removeAllViews();
+    for (int i = 0; i < catalog.length(); i++) {
+      JSONObject m = catalog.optJSONObject(i);
+      if (m == null) continue;
+      String id = m.optString("id");
+      boolean installed = m.optBoolean("installed");
+      boolean active = m.optBoolean("active");
+      String progress = m.isNull("download") ? "" : m.optString("download");
+
+      LinearLayout card = new LinearLayout(this);
+      card.setOrientation(LinearLayout.VERTICAL);
+      card.setPadding(dp(16), dp(12), dp(16), dp(12));
+      GradientDrawable bg = new GradientDrawable();
+      bg.setColor(active ? 0xff2c2c2c : 0xff171717);
+      bg.setCornerRadius(dp(14));
+      bg.setStroke(dp(1), active ? 0xffa7bfff : 0xff303030);
+      card.setBackground(bg);
+      LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+      lp.bottomMargin = dp(10);
+      catalogRows.addView(card, lp);
+
+      TextView title = new TextView(this);
+      title.setText(m.optString("name", id));
+      title.setTextSize(17);
+      title.setTextColor(Color.WHITE);
+      title.setTypeface(null, Typeface.BOLD);
+      card.addView(title);
+
+      TextView detail = new TextView(this);
+      detail.setText(m.optString("detail", ""));
+      detail.setTextSize(13);
+      detail.setTextColor(0xffaaaaaa);
+      detail.setPadding(0, dp(4), 0, dp(4));
+      card.addView(detail);
+
+      TextView meta = new TextView(this);
+      meta.setText(
+          m.optString("size", "")
+              + "  ·  "
+              + (installed ? "Installed" : progress.isBlank() ? "Not downloaded" : progress));
+      meta.setTextSize(13);
+      meta.setTextColor(0xffbbbbbb);
+      meta.setPadding(0, 0, 0, dp(8));
+      card.addView(meta);
+
+      Button action = new Button(this);
+      action.setAllCaps(false);
+      action.setText(active ? "●  Active" : installed ? "Use" : "Download");
+      action.setEnabled(!active && !progress.startsWith("Downloading"));
+      card.addView(action);
+      action.setOnClickListener(
+          v -> {
+            if (installed) {
+              selectLocalOllamaModel(id);
+            } else {
+              action.setEnabled(false);
+              action.setText("Starting download…");
+              new Thread(
+                      () -> {
+                        try {
+                          RemoteTranscriber.pullPostprocessModel(this, id);
+                        } catch (Exception e) {
+                          runOnUiThread(
+                              () -> toast("Could not start download. Check Ollama on Godseye."));
+                        }
+                        runOnUiThread(
+                            () -> {
+                              handler.removeCallbacks(pollCatalog);
+                              loadServerConfig(true);
+                            });
+                      },
+                      "hex-pp-pull")
+                  .start();
+            }
+          });
+    }
+  }
+
+  private void selectLocalOllamaModel(String modelId) {
+    String ollamaUrl =
+        "ollama".equals(selectedProvider) && !urlField.getText().toString().isBlank()
+            ? urlField.getText().toString().trim()
+            : "http://127.0.0.1:11434";
+    serverStatus.setText("Switching cleanup model to " + modelId + "…");
+    new Thread(
+            () -> {
+              try {
+                JSONObject payload = new JSONObject();
+                payload.put("provider", "ollama");
+                payload.put("base_url", ollamaUrl);
+                payload.put("model", modelId);
+                payload.put("style", Prefs.postprocessStyle(this));
+                payload.put("custom_instructions", notesField.getText().toString().trim());
+                RemoteTranscriber.updatePostprocessConfig(this, payload);
+                RemoteTranscriber.prepareInBackground(this);
+                JSONObject refreshed = RemoteTranscriber.postprocessConfig(this);
+                runOnUiThread(
+                    () -> {
+                      if (!visible || isFinishing() || isDestroyed()) return;
+                      applyServerConfig(refreshed, true, true);
+                      toast("Cleanup model set to " + modelId);
+                    });
+              } catch (Exception e) {
+                runOnUiThread(
+                    () -> {
+                      if (!visible || isFinishing() || isDestroyed()) return;
+                      toast("Could not switch cleanup model. Check Godseye connection.");
+                    });
+              }
+            },
+            "hex-pp-select")
+        .start();
   }
 
   private void saveServerConfig(boolean clearApiKey) {
@@ -366,11 +506,12 @@ public class CleanupActivity extends SettingsScreen {
                 } else if (!key.isEmpty()) {
                   payload.put("api_key", key);
                 }
-                JSONObject saved = RemoteTranscriber.updatePostprocessConfig(this, payload);
+                RemoteTranscriber.updatePostprocessConfig(this, payload);
+                JSONObject refreshed = RemoteTranscriber.postprocessConfig(this);
                 runOnUiThread(
                     () -> {
-                      if (isFinishing() || isDestroyed()) return;
-                      applyServerConfig(saved, false);
+                      if (!visible || isFinishing() || isDestroyed()) return;
+                      applyServerConfig(refreshed, true, true);
                       saveButton.setEnabled(true);
                       clearKeyButton.setEnabled(true);
                       toast(clearApiKey ? "Saved API key cleared" : "Server AI settings saved");
@@ -378,7 +519,7 @@ public class CleanupActivity extends SettingsScreen {
               } catch (Exception e) {
                 runOnUiThread(
                     () -> {
-                      if (isFinishing() || isDestroyed()) return;
+                      if (!visible || isFinishing() || isDestroyed()) return;
                       serverStatus.setText(
                           "Could not save settings. Use HTTPS for remote APIs (or localhost HTTP),"
                               + " and check your server connection.");
@@ -420,15 +561,15 @@ public class CleanupActivity extends SettingsScreen {
                 String error = result.isNull("error") ? null : result.optString("error", null);
                 runOnUiThread(
                     () -> {
-                      if (isFinishing() || isDestroyed()) return;
+                      if (!visible || isFinishing() || isDestroyed()) return;
                       testButton.setEnabled(true);
-                      loadServerConfig();
+                      loadServerConfig(true);
                       showTestResult(text, backend, ms, error);
                     });
               } catch (Exception e) {
                 runOnUiThread(
                     () -> {
-                      if (isFinishing() || isDestroyed()) return;
+                      if (!visible || isFinishing() || isDestroyed()) return;
                       testButton.setEnabled(true);
                       String fallback = TranscriptCleaner.clean(SAMPLE_DICTATION);
                       showTestResult(
