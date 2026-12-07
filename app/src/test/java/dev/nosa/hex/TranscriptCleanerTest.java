@@ -50,4 +50,45 @@ public class TranscriptCleanerTest {
     assertEquals("Insert, hello world.", TranscriptCleaner.clean("Insert, um, hello world."));
     assertEquals("Literal no sir.", TranscriptCleaner.clean("Literal no sir."));
   }
+
+  @Test
+  public void fitsTextToSurroundingCursorContext() {
+    assertEquals(
+        "from Harvard",
+        TranscriptCleaner.fitToContext(
+            "from Harvard.", "Little Pump ", "has blessed the timeline."));
+    assertEquals(
+        "at 3:30 PM",
+        TranscriptCleaner.fitToContext("at 3:30 PM.", "Let's meet tomorrow", "."));
+    assertEquals(
+        "on",
+        TranscriptCleaner.fitToContext("on.", "We met ", "Tuesday at 3 PM."));
+    assertEquals(
+        "Middle sentence.",
+        TranscriptCleaner.fitToContext("middle sentence.", "First sentence. ", "Second sentence."));
+    assertEquals(
+        "Honestly,",
+        TranscriptCleaner.fitToContext("honestly.", "", "we should ship it."));
+    assertEquals(
+        "Around 3:30 works.",
+        TranscriptCleaner.fitToContext("around 3:30 works.", "Let's meet tomorrow. ", ""));
+  }
+
+  @Test
+  public void appliesCleanBoundarySpacingWithoutBreakingExistingTestsOrPunctuation() {
+    assertEquals("Retried words", TranscriptCleaner.applyBoundarySpacing("Retried words", "Hello ", ""));
+    assertEquals(
+        " from Harvard",
+        TranscriptCleaner.applyBoundarySpacing("from Harvard", "Little Pump", " has blessed."));
+    assertEquals(
+        "from Harvard ",
+        TranscriptCleaner.applyBoundarySpacing("from Harvard", "Little Pump ", "has blessed."));
+    assertEquals(
+        ", a scholar,",
+        TranscriptCleaner.applyBoundarySpacing(", a scholar,", "Little Pump", " has blessed."));
+    assertEquals(
+        " Around 3.",
+        TranscriptCleaner.applyBoundarySpacing("Around 3.", "Let's meet tomorrow.", ""));
+    assertEquals("test", TranscriptCleaner.applyBoundarySpacing("test", "(", ")"));
+  }
 }

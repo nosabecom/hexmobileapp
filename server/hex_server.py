@@ -1,6 +1,7 @@
 """Private, bounded WAV transcription endpoint. Audio lives only in RAM."""
 import argparse
 import array
+import base64
 import hmac
 import io
 import json
@@ -38,6 +39,15 @@ class HexHTTPServer(ThreadingHTTPServer):
         if os.name == 'nt':
             self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
         super().server_bind()
+
+
+def _decode_context_header(raw):
+    if not raw or len(raw) > 512:
+        return ''
+    try:
+        return base64.b64decode(raw.strip(), validate=True).decode('utf-8')[:256]
+    except (ValueError, UnicodeError):
+        return ''
 
 
 def validate_wav(data):
@@ -204,13 +214,20 @@ def make_server(host, port, token, transcribe, model_name, store=None, customiza
                     if not isinstance(data, dict) or not isinstance(data.get('text'), str):
                         return self.reply(400, {'error': 'Expected {"text": "..."}'})
                     style = data.get('style')
+                    before = data.get('before', '') if isinstance(data.get('before'), str) else ''
+                    after = data.get('after', '') if isinstance(data.get('after'), str) else ''
                     vocabulary = None
                     if customizations is not None:
                         try:
                             vocabulary = customizations.snapshot().get('vocabulary')
                         except (OSError, ValueError):
                             pass
-                    return self.reply(200, postprocessor.clean(data['text'], vocabulary=vocabulary, style=style))
+                    return self.reply(
+                        200,
+                        postprocessor.clean(
+                            data['text'], vocabulary=vocabulary, style=style, before=before[:256], after=after[:256]
+                        ),
+                    )
                 except (ValueError, UnicodeError):
                     return self.reply(400, {'error': 'Invalid JSON request'})
                 except (TimeoutError, ConnectionError):
@@ -285,8 +302,12 @@ def make_server(host, port, token, transcribe, model_name, store=None, customiza
                 postprocess_result = None
                 if postprocess_flag and postprocessor is not None and raw_text:
                     style = self.headers.get('X-Hex-Postprocess-Style', '').strip().lower() or None
+                    before = _decode_context_header(self.headers.get('X-Hex-Context-Before'))
+                    after = _decode_context_header(self.headers.get('X-Hex-Context-After'))
                     vocabulary = cust_snapshot.get('vocabulary') if cust_snapshot else None
-                    postprocess_result = postprocessor.clean(raw_text, vocabulary=vocabulary, style=style)
+                    postprocess_result = postprocessor.clean(
+                        raw_text, vocabulary=vocabulary, style=style, before=before, after=after
+                    )
                     text = postprocess_result['text']
                 payload = {'text': text, 'server_ms': round((time.perf_counter()-started)*1000)}
                 if postprocess_result is not None:

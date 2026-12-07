@@ -103,6 +103,88 @@ final class TranscriptCleaner {
     return (prefix + body).trim();
   }
 
+  /** Adjust boundary punctuation and capitalization for mid-sentence splicing. */
+  static String fitToContext(String text, String before, String after) {
+    if (text == null || text.isBlank()) return "";
+    String cleaned = text.trim();
+    String bRaw = before == null ? "" : before;
+    String aRaw = after == null ? "" : after;
+    String beforeTrimmed = stripTrailingWhitespace(bRaw);
+    String afterTrimmed = stripLeadingWhitespace(aRaw);
+    boolean beforeEndsSentence =
+        beforeTrimmed.isEmpty()
+            || ".!?".indexOf(beforeTrimmed.charAt(beforeTrimmed.length() - 1)) >= 0
+            || bRaw.endsWith("\n");
+
+    if (!afterTrimmed.isEmpty()) {
+      char next = afterTrimmed.charAt(0);
+      if (".,!?;:".indexOf(next) >= 0) {
+        if (!cleaned.endsWith("...")) {
+          while (!cleaned.isEmpty() && ".,!?;:".indexOf(cleaned.charAt(cleaned.length() - 1)) >= 0) {
+            cleaned = cleaned.substring(0, cleaned.length() - 1).trim();
+          }
+        }
+      } else if (beforeTrimmed.isEmpty() && (Character.isLowerCase(next) || Character.isDigit(next))) {
+        cleaned = capitalizeFirstLetter(cleaned);
+        if (cleaned.endsWith(".") && !cleaned.endsWith("...")) {
+          String withoutDot = cleaned.substring(0, cleaned.length() - 1).trim();
+          int words = withoutDot.isEmpty() ? 0 : withoutDot.split("\\s+").length;
+          cleaned = (words >= 1 && words <= 3) ? withoutDot + "," : withoutDot;
+        }
+      } else if (Character.isLowerCase(next)
+          || Character.isDigit(next)
+          || (!beforeEndsSentence && Character.isLetterOrDigit(next))) {
+        if (cleaned.endsWith(".") && !cleaned.endsWith("...")) {
+          cleaned = cleaned.substring(0, cleaned.length() - 1).trim();
+        }
+      }
+    }
+
+    if (beforeEndsSentence) {
+      cleaned = capitalizeFirstLetter(cleaned);
+    }
+    return cleaned;
+  }
+
+  /** Add clean leading/trailing spaces when splicing into existing text without breaking punctuation. */
+  static String applyBoundarySpacing(String text, String before, String after) {
+    if (text == null || text.isEmpty()) return "";
+    String result = text;
+    if (before != null && !before.isEmpty()) {
+      char prev = before.charAt(before.length() - 1);
+      char first = result.charAt(0);
+      if (!Character.isWhitespace(prev)
+          && "([{\"'/-—–".indexOf(prev) < 0
+          && !Character.isWhitespace(first)
+          && ".,!?;:)]}\"'".indexOf(first) < 0) {
+        result = " " + result;
+      }
+    }
+    if (after != null && !after.isEmpty()) {
+      char next = after.charAt(0);
+      char last = result.charAt(result.length() - 1);
+      if (!Character.isWhitespace(next)
+          && ".,!?;:)]}\"'".indexOf(next) < 0
+          && !Character.isWhitespace(last)
+          && "([{\"'/-—–".indexOf(last) < 0) {
+        result = result + " ";
+      }
+    }
+    return result;
+  }
+
+  private static String stripLeadingWhitespace(String s) {
+    int i = 0;
+    while (i < s.length() && Character.isWhitespace(s.charAt(i))) i++;
+    return s.substring(i);
+  }
+
+  private static String stripTrailingWhitespace(String s) {
+    int i = s.length();
+    while (i > 0 && Character.isWhitespace(s.charAt(i - 1))) i--;
+    return s.substring(0, i);
+  }
+
   private static boolean hasUpper(String s) {
     for (int i = 0; i < s.length(); i++) {
       if (Character.isUpperCase(s.charAt(i))) return true;

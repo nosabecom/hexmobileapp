@@ -53,4 +53,8 @@ final class Prefs {
     String style = get(c).getString("postprocessStyle", "natural");
     return ("light".equals(style) || "polished".equals(style)) ? style : "natural";
   }
+
+  static boolean contextAware(Context c) {
+    return get(c).getBoolean("postprocessContext", true);
+  }
 }

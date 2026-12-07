@@ -20,6 +20,8 @@ public class DictationService extends Service implements RecognitionListener {
   private long session;
   private BubbleService owner;
   private String engine;
+  private String contextBefore = "";
+  private String contextAfter = "";
   private final Runnable timeout = () -> stopRecording();
 
   static void stopCapture() {
@@ -50,6 +52,10 @@ public class DictationService extends Service implements RecognitionListener {
     session = requested;
     owner = requestedOwner;
     engine = Prefs.local(this) ? "On-device" : Prefs.get(this).getString("model", "parakeet_unified_en");
+    contextBefore = intent != null && intent.getStringExtra("contextBefore") != null
+        ? intent.getStringExtra("contextBefore") : "";
+    contextAfter = intent != null && intent.getStringExtra("contextAfter") != null
+        ? intent.getStringExtra("contextAfter") : "";
     instance = this;
     try {
       NotificationManager nm = getSystemService(NotificationManager.class);
@@ -184,7 +190,8 @@ public class DictationService extends Service implements RecognitionListener {
                   if (!cancelled && current()) owner.retainRecording(audio, engine);
                 });
                 RemoteTranscriber.TranscriptResult result =
-                    RemoteTranscriber.transcribeDetailed(this, audio, engine);
+                    RemoteTranscriber.transcribeDetailed(
+                        this, audio, engine, contextBefore, contextAfter);
                 handler.post(() -> complete(result));
               } catch (Exception e) {
                 String message = audioReady
@@ -228,9 +235,17 @@ public class DictationService extends Service implements RecognitionListener {
   }
 
   private record PipelineOutput(
-      String rawOriginal, Customizations.Result processed, String historyMode, String fallbackNote) {}
+      String rawOriginal,
+      String finalText,
+      Customizations.Result processed,
+      String historyMode,
+      String fallbackNote) {}
 
-  private static PipelineOutput runPipeline(Context context, RemoteTranscriber.TranscriptResult result) {
+  private static PipelineOutput runPipeline(
+      Context context,
+      RemoteTranscriber.TranscriptResult result,
+      String before,
+      String after) {
     String raw = result.rawText();
     String candidate = result.text();
     boolean usedAi =
@@ -241,17 +256,26 @@ public class DictationService extends Service implements RecognitionListener {
     boolean usedBasic = false;
     if (Prefs.postprocessEnabled(context) && !result.postprocessed()) {
       String cleaned = TranscriptCleaner.clean(candidate);
+      if (Prefs.contextAware(context) && (!before.isEmpty() || !after.isEmpty())) {
+        cleaned = TranscriptCleaner.fitToContext(cleaned, before, after);
+      }
       usedBasic = !cleaned.equals(raw);
       candidate = cleaned;
     } else if (result.postprocessed() && "rules".equals(result.backend())) {
       usedBasic = !candidate.equals(raw);
     }
     Customizations.Result processed = Customizations.process(context, candidate);
+    String finalText = processed.text();
+    if (!finalText.isBlank()
+        && Prefs.contextAware(context)
+        && (!before.isEmpty() || !after.isEmpty())) {
+      finalText = TranscriptCleaner.applyBoundarySpacing(finalText, before, after);
+    }
     String mode = processed.mode();
     if (usedAi) mode += " · AI";
     else if (usedBasic) mode += " · Cleaned";
     String note = result.error() != null ? "AI cleanup unavailable; used basic cleanup." : null;
-    return new PipelineOutput(raw, processed, mode, note);
+    return new PipelineOutput(raw, finalText, processed, mode, note);
   }
 
   private void complete(String text) {
@@ -271,8 +295,10 @@ public class DictationService extends Service implements RecognitionListener {
       return;
     }
     state("…");
+    String before = contextBefore;
+    String after = contextAfter;
     new Thread(() -> {
-      PipelineOutput output = runPipeline(this, result);
+      PipelineOutput output = runPipeline(this, result, before, after);
       handler.post(() -> finishTranscript(output));
     }, "hex-transform").start();
   }
@@ -284,18 +310,26 @@ public class DictationService extends Service implements RecognitionListener {
   }
 
   // Reuse the recording without starting a microphone service or disturbing the editor.
-  static void retryRecording(BubbleService owner, long session, byte[] audio, String engine) {
+  static void retryRecording(
+      BubbleService owner,
+      long session,
+      byte[] audio,
+      String engine,
+      String before,
+      String after) {
     Context app = owner.getApplicationContext();
     Handler main = new Handler(Looper.getMainLooper());
+    String safeBefore = before == null ? "" : before;
+    String safeAfter = after == null ? "" : after;
     new Thread(() -> {
       try {
         RemoteTranscriber.TranscriptResult result =
-            RemoteTranscriber.transcribeDetailed(app, audio, engine);
+            RemoteTranscriber.transcribeDetailed(app, audio, engine, safeBefore, safeAfter);
         if (BubbleService.instance != owner || !owner.isCurrentSession(session)) return;
         boolean empty =
             (result.rawText() == null || result.rawText().isBlank())
                 && (result.text() == null || result.text().isBlank());
-        PipelineOutput output = empty ? null : runPipeline(app, result);
+        PipelineOutput output = empty ? null : runPipeline(app, result, safeBefore, safeAfter);
         main.post(() -> {
           if (BubbleService.instance != owner || !owner.isCurrentSession(session)) return;
           if (output == null) owner.deliver(result.text());
@@ -324,8 +358,8 @@ public class DictationService extends Service implements RecognitionListener {
     if (processed.failed()) android.widget.Toast.makeText(context,
         "Custom transformations could not run. Kept your words; check NewEra sync and Android System WebView.",
         android.widget.Toast.LENGTH_LONG).show();
-    if (processed.text().isBlank()) owner.fail("Cleanup or customizations removed all text. Check the original in transcript history.", false);
-    else owner.deliver(processed.text());
+    if (output.finalText().isBlank()) owner.fail("Cleanup or customizations removed all text. Check the original in transcript history.", false);
+    else owner.deliver(output.finalText());
   }
 
   private void fail(String message) {

@@ -88,6 +88,17 @@ final class EditorInput extends InputMethod {
         ? BubbleService.Insertion.CONFIRMED : BubbleService.Insertion.ACCEPTED;
   }
 
+  static String[] contextSnippet(Snapshot snapshot, int maxChars) {
+    if (snapshot == null || snapshot.text() == null) return new String[] {"", ""};
+    SurroundingText st = snapshot.text();
+    String full = st.getText().toString();
+    int a = Math.max(0, Math.min(full.length(), Math.min(st.getSelectionStart(), st.getSelectionEnd())));
+    int b = Math.max(0, Math.min(full.length(), Math.max(st.getSelectionStart(), st.getSelectionEnd())));
+    String before = full.substring(Math.max(0, a - maxChars), a);
+    String after = full.substring(b, Math.min(full.length(), b + maxChars));
+    return new String[] {before, after};
+  }
+
   private static boolean sameText(SurroundingText a, SurroundingText b) {
     return a.getOffset() == b.getOffset() && a.getSelectionStart() == b.getSelectionStart()
         && a.getSelectionEnd() == b.getSelectionEnd()

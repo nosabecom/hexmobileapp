@@ -21,7 +21,7 @@ public class CleanupActivity extends SettingsScreen {
           + " uh, to go over the the project.";
 
   private final Handler handler = new Handler(Looper.getMainLooper());
-  private Switch enabledSwitch, aiSwitch;
+  private Switch enabledSwitch, aiSwitch, contextSwitch;
   private Button styleButton, promptButton, providerButton, saveButton, clearKeyButton, testButton;
   private TextView serverStatus;
   private LinearLayout catalogRows;
@@ -60,6 +60,12 @@ public class CleanupActivity extends SettingsScreen {
     aiSwitch.setChecked(Prefs.postprocessAi(this));
     column.addView(aiSwitch);
 
+    contextSwitch = new Switch(this);
+    contextSwitch.setText("Match surrounding sentence");
+    contextSwitch.setTextColor(0xfff6f4f0);
+    contextSwitch.setChecked(Prefs.contextAware(this));
+    column.addView(contextSwitch);
+
     styleButton = button("", this::chooseStyle);
     promptButton = button("System prompt: Default (word-preserving)", this::editSystemPrompt);
     testButton = button("Test cleanup with sample dictation", this::runTest);
@@ -74,6 +80,8 @@ public class CleanupActivity extends SettingsScreen {
           Prefs.get(this).edit().putBoolean("postprocessAi", value).apply();
           refreshLocalControls();
         });
+    contextSwitch.setOnCheckedChangeListener(
+        (v, value) -> Prefs.get(this).edit().putBoolean("postprocessContext", value).apply());
 
     label("LOCAL CLEANUP MODELS (OLLAMA ON SERVER)", 12, 0xffb3adb9);
     serverStatus = label("Checking server…", 14, 0xffa7bfff);
@@ -115,10 +123,11 @@ public class CleanupActivity extends SettingsScreen {
 
     label(
         "Synced NewEra vocabulary terms are shared with the cleanup model to fix misheard names and"
-            + " technical words. Field contents are never sent. Offline phone recognition always"
-            + " uses local rule-based cleanup so your words stay on the phone. If AI cleanup is"
-            + " unavailable or times out, Hex falls back to basic cleanup so your words are never"
-            + " lost.",
+            + " technical words. When Match surrounding sentence is on, up to 120 characters before"
+            + " and after your cursor are used so mid-sentence additions match capitalization,"
+            + " punctuation, and spacing. Password fields are never read. Offline phone recognition"
+            + " stays local. If AI cleanup is unavailable or times out, Hex falls back to basic"
+            + " cleanup so your words are never lost.",
         13,
         0xff89818f);
 

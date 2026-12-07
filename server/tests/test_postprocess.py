@@ -1,3 +1,4 @@
+import base64
 import http.client
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -13,6 +14,7 @@ from hex_server import make_server
 from postprocess import (
     PostProcessor,
     build_messages,
+    fit_to_context,
     rule_clean,
     sanitize_llm_output,
     select_vocabulary,
@@ -162,6 +164,53 @@ class PromptAndGuardrailTests(unittest.TestCase):
                 'Meet on Monday or Tuesday at four pm actually no meet on Wednesday.',
             ),
             'Meet on Wednesday.',
+        )
+
+    def test_build_messages_and_fit_to_context_for_cursor_insertion(self):
+        system, user = build_messages(
+            'Um, from Harvard.',
+            style='natural',
+            before='Enlightened cryptography scholar Little Pump ',
+            after='has blessed the timeline.',
+        )
+        self.assertIn('[CURSOR]', system)
+        self.assertIn('EXISTING_TEXT: Enlightened cryptography scholar Little Pump [CURSOR]has blessed the timeline.', user)
+        self.assertIn('NEW_SPEECH: Um, from Harvard.', user)
+        self.assertTrue(user.endswith('INSERT:'))
+
+        # Mid-sentence splice strips stray trailing period and echoed labels/context.
+        self.assertEqual(
+            fit_to_context('INSERT: from Harvard.', 'Little Pump ', 'has blessed the timeline.'),
+            'from Harvard',
+        )
+        self.assertEqual(
+            fit_to_context('Little Pump from Harvard has blessed', 'Little Pump ', ' has blessed'),
+            'from Harvard',
+        )
+        # Cursor right before existing punctuation strips duplicate trailing punctuation.
+        self.assertEqual(
+            fit_to_context('at 3:30 PM.', "Let's meet tomorrow", '.'),
+            'at 3:30 PM',
+        )
+        # Mid-sentence before capitalized proper noun strips stray trailing period.
+        self.assertEqual(
+            fit_to_context('on.', 'We met ', 'Tuesday at 3 PM.'),
+            'on',
+        )
+        # Between two complete sentences preserves period and capitalization.
+        self.assertEqual(
+            fit_to_context('middle sentence.', 'First sentence. ', 'Second sentence.'),
+            'Middle sentence.',
+        )
+        # Short intro phrase inserted before lowercase start gets comma.
+        self.assertEqual(
+            fit_to_context('honestly.', '', 'we should ship it.'),
+            'Honestly,',
+        )
+        # After sentence end capitalizes new sentence.
+        self.assertEqual(
+            fit_to_context('around 3:30 works.', "Let's meet tomorrow. ", ''),
+            'Around 3:30 works.',
         )
 
     def test_validate_url_enforces_https_or_loopback(self):
@@ -384,6 +433,38 @@ class ProviderAndServerIntegrationTests(unittest.TestCase):
                 )
                 self.assertEqual(status, 200)
                 self.assertEqual(direct['text'], 'Check Tailscale on Wednesday.')
+
+                # /transcribe forwards Base64 cursor context headers into the [CURSOR] prompt and fits output.
+                mock_llm.requests.clear()
+                b64_before = base64.b64encode(b'Please ').decode('ascii')
+                b64_after = base64.b64encode(b'before noon.').decode('ascii')
+                status, ctx_res = req(
+                    'POST', '/transcribe', wav(1000),
+                    **{
+                        'Content-Type': 'audio/wav',
+                        'X-Hex-Postprocess': '1',
+                        'X-Hex-Context-Before': b64_before,
+                        'X-Hex-Context-After': b64_after,
+                    }
+                )
+                self.assertEqual(status, 200)
+                self.assertEqual(ctx_res['text'], 'Check Tailscale on Wednesday')
+                self.assertIn('EXISTING_TEXT: Please [CURSOR]before noon.', mock_llm.requests[-1][3]['messages'][1]['content'])
+
+                # POST /postprocess accepts JSON before/after cursor context too.
+                mock_llm.requests.clear()
+                status, ctx_direct = req(
+                    'POST', '/postprocess',
+                    json.dumps({
+                        'text': 'Um, check tail scale on Wednesday.',
+                        'before': 'Remember to ',
+                        'after': '.',
+                    }),
+                    **{'Content-Type': 'application/json'},
+                )
+                self.assertEqual(status, 200)
+                self.assertEqual(ctx_direct['text'], 'Check Tailscale on Wednesday')
+                self.assertIn('EXISTING_TEXT: Remember to [CURSOR].', mock_llm.requests[-1][3]['messages'][1]['content'])
             finally:
                 server.shutdown()
                 server.server_close()

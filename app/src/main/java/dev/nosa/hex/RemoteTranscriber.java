@@ -187,6 +187,12 @@ final class RemoteTranscriber {
   }
 
   static TranscriptResult transcribeDetailed(Context c, byte[] wav, String model) throws Exception {
+    return transcribeDetailed(c, wav, model, "", "");
+  }
+
+  static TranscriptResult transcribeDetailed(
+      Context c, byte[] wav, String model, String contextBefore, String contextAfter)
+      throws Exception {
     String server = Prefs.endpoint(c);
     HttpURLConnection conn = connect(c, "/transcribe");
     try {
@@ -196,7 +202,23 @@ final class RemoteTranscriber {
       conn.setRequestProperty("X-Hex-Language", Prefs.autoLanguage(c) ? "auto" : "en");
       boolean ai = Prefs.postprocessEnabled(c) && Prefs.postprocessAi(c);
       conn.setRequestProperty("X-Hex-Postprocess", ai ? "1" : "0");
-      if (ai) conn.setRequestProperty("X-Hex-Postprocess-Style", Prefs.postprocessStyle(c));
+      if (ai) {
+        conn.setRequestProperty("X-Hex-Postprocess-Style", Prefs.postprocessStyle(c));
+        if (Prefs.contextAware(c)) {
+          if (contextBefore != null && !contextBefore.isEmpty()) {
+            conn.setRequestProperty(
+                "X-Hex-Context-Before",
+                android.util.Base64.encodeToString(
+                    contextBefore.getBytes(StandardCharsets.UTF_8), android.util.Base64.NO_WRAP));
+          }
+          if (contextAfter != null && !contextAfter.isEmpty()) {
+            conn.setRequestProperty(
+                "X-Hex-Context-After",
+                android.util.Base64.encodeToString(
+                    contextAfter.getBytes(StandardCharsets.UTF_8), android.util.Base64.NO_WRAP));
+          }
+        }
+      }
       if (Customizations.enabled(c)) {
         String rev = Customizations.revision(c);
         if (!rev.isEmpty()) conn.setRequestProperty("X-Hex-Customizations-Revision", rev);

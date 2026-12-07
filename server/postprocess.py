@@ -196,6 +196,27 @@ def select_vocabulary(text, vocabulary, max_terms=10):
     return [term for _, _, term in scored[:max_terms]]
 
 
+CONTEXT_INSERT_PROMPT = (
+    'The user is inserting NEW_SPEECH at the [CURSOR] position inside EXISTING_TEXT.\n'
+    'Clean NEW_SPEECH (remove um/uh fillers, stutters, explicit cancellations; keep ALL content words, '
+    'jokes, titles, names, casual words, and slang) and adjust ONLY its starting capitalization and '
+    'boundary punctuation so it fits seamlessly at [CURSOR].\n'
+    'Output ONLY the text to insert at [CURSOR]. NEVER include any words from EXISTING_TEXT.\n\n'
+    'Example 1:\n'
+    'EXISTING_TEXT: The cat [CURSOR] jumped over the fence.\n'
+    'NEW_SPEECH: Um, with the orange stripes.\n'
+    'INSERT: with the orange stripes\n\n'
+    'Example 2:\n'
+    "EXISTING_TEXT: Let's meet on [CURSOR] at 3 PM.\n"
+    'NEW_SPEECH: Uh, Tuesday actually no Wednesday.\n'
+    'INSERT: Wednesday\n\n'
+    'Example 3:\n'
+    'EXISTING_TEXT: We finished the build. [CURSOR]\n'
+    "NEW_SPEECH: Um, let's ship it now.\n"
+    "INSERT: Let's ship it now."
+)
+
+
 def default_system_prompt(style='natural'):
     style = style if style in STYLES else 'natural'
     return '\n'.join([
@@ -209,8 +230,36 @@ def default_system_prompt(style='natural'):
     ])
 
 
-def build_messages(raw_text, style='natural', vocabulary=None, custom_instructions='', system_prompt=''):
+def build_messages(
+    raw_text,
+    style='natural',
+    vocabulary=None,
+    custom_instructions='',
+    system_prompt='',
+    before='',
+    after='',
+):
     override = (system_prompt or '').strip()
+    has_context = bool((before or '').strip() or (after or '').strip())
+    if has_context:
+        base_system = (
+            (override[:3000] + '\n\n' + CONTEXT_INSERT_PROMPT)
+            if override
+            else ('You are a faithful dictation editor, NOT a conversational assistant.\n' + CONTEXT_INSERT_PROMPT)
+        )
+        system_lines = [base_system]
+        custom = (custom_instructions or '').strip()
+        if custom:
+            system_lines.append(f'Preference: {custom[:1000]}')
+        b_ctx = (before or '')[-160:].replace('[CURSOR]', '')
+        a_ctx = (after or '')[:160].replace('[CURSOR]', '')
+        user_parts = [f'EXISTING_TEXT: {b_ctx}[CURSOR]{a_ctx}', f'NEW_SPEECH: {raw_text}']
+        vocab = select_vocabulary(raw_text, vocabulary)
+        if vocab:
+            user_parts.append('Use these exact spellings if referenced: ' + ', '.join(vocab))
+        user_parts.append('INSERT:')
+        return '\n'.join(system_lines), '\n'.join(user_parts)
+
     base_system = override[:4000] if override else default_system_prompt(style)
     system_lines = [base_system]
     custom = (custom_instructions or '').strip()
@@ -223,6 +272,54 @@ def build_messages(raw_text, style='natural', vocabulary=None, custom_instructio
     if vocab:
         user_parts.append('Use these exact spellings if referenced: ' + ', '.join(vocab))
     return '\n'.join(system_lines), '\n'.join(user_parts)
+
+
+def fit_to_context(text, before='', after=''):
+    """Adjust boundary capitalization/punctuation so text splices cleanly at the cursor."""
+    if not text:
+        return ''
+    cleaned = re.sub(r'^insert\s*:\s*', '', text.strip(), flags=re.IGNORECASE).strip()
+    if not cleaned:
+        return ''
+    b_raw = before or ''
+    a_raw = after or ''
+    b_strip = b_raw.strip()
+    a_strip = a_raw.strip()
+
+    # Defensively strip echoed surrounding context if a small model included it.
+    if len(b_strip) >= 4 and cleaned.lower().startswith(b_strip.lower()) and len(cleaned) > len(b_strip):
+        cleaned = cleaned[len(b_strip):].lstrip()
+    if len(a_strip) >= 4 and cleaned.lower().endswith(a_strip.lower()) and len(cleaned) > len(a_strip):
+        cleaned = cleaned[:-len(a_strip)].rstrip()
+    if not cleaned:
+        return ''
+
+    before_trimmed = b_raw.rstrip()
+    after_trimmed = a_raw.lstrip()
+    before_ends_sentence = not before_trimmed or before_trimmed[-1] in '.!?' or b_raw.endswith('\n')
+
+    # Cursor right before existing punctuation (e.g. before the final period or comma).
+    if after_trimmed and after_trimmed[0] in '.,!?;:':
+        cleaned = re.sub(r'(?<!\.\.)[.,!?;:]+$', '', cleaned).rstrip()
+    elif after_trimmed and not before_trimmed and (after_trimmed[0].islower() or after_trimmed[0].isdigit()):
+        cleaned = _capitalize_first_letter(cleaned)
+        if cleaned.endswith('.') and not cleaned.endswith('...'):
+            words = cleaned[:-1].split()
+            cleaned = (cleaned[:-1] + ',') if 1 <= len(words) <= 3 else cleaned[:-1]
+    elif after_trimmed and (
+        after_trimmed[0].islower()
+        or after_trimmed[0].isdigit()
+        or (not before_ends_sentence and after_trimmed[0].isalnum())
+    ):
+        # Mid-sentence splice before continuing words: remove stray trailing period.
+        if cleaned.endswith('.') and not cleaned.endswith('...'):
+            cleaned = cleaned[:-1].rstrip()
+
+    # Starting a new sentence right after sentence-ending punctuation or newline.
+    if before_ends_sentence:
+        cleaned = _capitalize_first_letter(cleaned)
+
+    return cleaned
 
 
 def _non_filler_word_count(text):
@@ -842,7 +939,7 @@ class PostProcessor:
 
         threading.Thread(target=_warm, daemon=True).start()
 
-    def clean(self, raw_text, vocabulary=None, style=None):
+    def clean(self, raw_text, vocabulary=None, style=None, before='', after=''):
         """Clean raw transcript. Never raises on LLM failure; falls back cleanly to rules."""
         started = time.perf_counter()
         if not raw_text or not raw_text.strip():
@@ -858,8 +955,13 @@ class PostProcessor:
             cfg = dict(self._config)
         active_style = style if style in STYLES else cfg['style']
         provider = cfg['provider']
+        ctx_before = (before or '')[-160:] if isinstance(before, str) else ''
+        ctx_after = (after or '')[:160] if isinstance(after, str) else ''
+        has_context = bool(ctx_before.strip() or ctx_after.strip())
         if provider == 'rules' or not cfg['model'] or not cfg['base_url']:
             cleaned = rule_clean(raw_text)
+            if has_context:
+                cleaned = fit_to_context(cleaned, ctx_before, ctx_after)
             return {
                 'text': cleaned,
                 'raw_text': raw_text,
@@ -876,12 +978,15 @@ class PostProcessor:
             body_for_llm = raw_text.strip()
             prefix = ''
 
+        use_ctx = has_context and not prefix
         system_prompt, user_prompt = build_messages(
             body_for_llm,
             style=active_style,
             vocabulary=vocabulary,
             custom_instructions=cfg['custom_instructions'],
             system_prompt=cfg.get('system_prompt', ''),
+            before=ctx_before if use_ctx else '',
+            after=ctx_after if use_ctx else '',
         )
         max_tokens = max(96, min(4096, int(len(body_for_llm.split()) * 2.0) + 48))
         num_ctx = 1024 if len(body_for_llm) < 1200 else 2048
@@ -901,7 +1006,11 @@ class PostProcessor:
                 )
             else:
                 raise ValueError('Unsupported provider')
+            if use_ctx:
+                raw_out = fit_to_context(raw_out, ctx_before, ctx_after)
             cleaned = sanitize_llm_output(raw_out, body_for_llm)
+            if use_ctx:
+                cleaned = fit_to_context(cleaned, ctx_before, ctx_after)
             if prefix and cleaned:
                 cleaned = prefix + cleaned
             return {
@@ -925,6 +1034,8 @@ class PostProcessor:
             error_msg = f'{provider} cleanup failed'
 
         fallback = rule_clean(raw_text)
+        if has_context and not prefix:
+            fallback = fit_to_context(fallback, ctx_before, ctx_after)
         return {
             'text': fallback,
             'raw_text': raw_text,

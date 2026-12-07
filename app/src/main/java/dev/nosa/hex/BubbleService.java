@@ -25,6 +25,8 @@ public class BubbleService extends AccessibilityService {
   private int replaceStart, replaceEnd;
   private byte[] retryAudio;
   private String retryEngine;
+  private String retryBefore = "";
+  private String retryAfter = "";
   private AccessibilityNodeInfo retryTarget;
   private RetryEdit retryEdit;
   private EditorInput.Snapshot inputSnapshot;
@@ -376,6 +378,22 @@ public class BubbleService extends AccessibilityService {
     hold = null;
   }
 
+  private String[] cursorContext() {
+    if (!Prefs.contextAware(this)) return new String[] {"", ""};
+    if (original != null && validSelection(original, replaceStart, replaceEnd)) {
+      int a = Math.min(replaceStart, replaceEnd);
+      int b = Math.max(replaceStart, replaceEnd);
+      return new String[] {
+        original.substring(Math.max(0, a - 120), a),
+        original.substring(b, Math.min(original.length(), b + 120))
+      };
+    }
+    if (Build.VERSION.SDK_INT >= 33 && inputSnapshot != null) {
+      return EditorInput.contextSnippet(inputSnapshot, 120);
+    }
+    return new String[] {"", ""};
+  }
+
   // The enabled accessibility service has the system binding's microphone capability.
   // Starting directly keeps the editor resumed; even a transparent activity pauses it.
   void startCapture(long session) {
@@ -385,7 +403,12 @@ public class BubbleService extends AccessibilityService {
       fail("Open Hex and allow microphone access first.");
       return;
     }
-    startForegroundService(new Intent(this, DictationService.class).putExtra("session", session));
+    String[] ctx = cursorContext();
+    startForegroundService(
+        new Intent(this, DictationService.class)
+            .putExtra("session", session)
+            .putExtra("contextBefore", ctx[0])
+            .putExtra("contextAfter", ctx[1]));
   }
 
   void refreshRecovery() {
@@ -473,6 +496,9 @@ public class BubbleService extends AccessibilityService {
   void retainRecording(byte[] audio, String engine) {
     retryAudio = audio;
     retryEngine = engine;
+    String[] ctx = cursorContext();
+    retryBefore = ctx[0];
+    retryAfter = ctx[1];
     if (retryTarget != null) retryTarget.recycle();
     retryTarget = target == null ? null : AccessibilityNodeInfo.obtain(target);
     retryEdit = RetryEdit.captured(original, start, end);
@@ -493,12 +519,15 @@ public class BubbleService extends AccessibilityService {
     }
     starting = false;
     state("…");
-    DictationService.retryRecording(this, generation, retryAudio, retryEngine);
+    DictationService.retryRecording(
+        this, generation, retryAudio, retryEngine, retryBefore, retryAfter);
   }
 
   private void clearRecording() {
     retryAudio = null;
     retryEngine = null;
+    retryBefore = "";
+    retryAfter = "";
     retryEdit = null;
     if (retryTarget != null) retryTarget.recycle();
     retryTarget = null;
