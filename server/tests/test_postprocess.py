@@ -252,12 +252,17 @@ class ProviderAndServerIntegrationTests(unittest.TestCase):
 
     def test_ollama_provider_with_think_fallback_and_warm(self):
         seen_think_400 = {'done': False}
+        ps_models = {'models': []}
+        warm_event = threading.Event()
 
         def responder(method, path, headers, body):
             if path == '/api/tags':
                 return 200, {'models': [{'name': 'qwen2.5:3b'}, {'name': 'qwen3:4b'}]}
+            if path == '/api/ps':
+                return 200, {'models': list(ps_models['models'])}
             if path == '/api/chat':
                 if body.get('messages') == []:
+                    warm_event.set()
                     return 200, {'done': True}
                 if 'think' in body and not seen_think_400['done']:
                     seen_think_400['done'] = True
@@ -274,6 +279,26 @@ class ProviderAndServerIntegrationTests(unittest.TestCase):
             self.assertEqual(result['text'], 'Meet on Wednesday at 3:30 PM.')
             self.assertIsNone(result['error'])
             self.assertTrue(seen_think_400['done'])
+
+            # Cold warm sends matching num_ctx=2048 so subsequent clean() never triggers a runner reload.
+            mock.requests.clear()
+            pp.warm_in_background()
+            self.assertTrue(warm_event.wait(timeout=3.0))
+            chat_warms = [r for r in mock.requests if r[1] == '/api/chat']
+            self.assertEqual(len(chat_warms), 1)
+            self.assertEqual(chat_warms[0][3].get('options', {}).get('num_ctx'), 2048)
+
+            # Once /api/ps reports the model loaded at 2048, warm_in_background must NOT call /api/chat.
+            ps_models['models'] = [{'name': 'qwen3:4b', 'context_length': 2048}]
+            mock.requests.clear()
+            pp._last_warm = 0.0
+            pp.warm_in_background()
+            # Wait briefly for the background thread to finish its /api/ps check.
+            for _ in range(30):
+                if any(r[1] == '/api/ps' for r in mock.requests) and not getattr(pp, '_warming', False):
+                    break
+                threading.Event().wait(0.05)
+            self.assertEqual([r for r in mock.requests if r[1] == '/api/chat'], [])
         finally:
             mock.close()
 

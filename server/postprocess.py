@@ -13,6 +13,7 @@ import urllib.request
 
 MAX_POSTPROCESS_TEXT_BYTES = 64 * 1024
 MAX_CONFIG_BYTES = 16 * 1024
+DEFAULT_OLLAMA_NUM_CTX = 2048
 PROVIDERS = {'rules', 'ollama', 'openai', 'anthropic'}
 STYLES = {'light', 'natural', 'polished'}
 LOOPBACK_HOSTS = {'127.0.0.1', 'localhost', '::1'}
@@ -198,9 +199,11 @@ def select_vocabulary(text, vocabulary, max_terms=10):
 
 CONTEXT_INSERT_PROMPT = (
     'The user is inserting NEW_SPEECH at the [CURSOR] position inside EXISTING_TEXT.\n'
-    'Clean NEW_SPEECH (remove um/uh fillers, stutters, explicit cancellations; keep ALL content words, '
-    'jokes, titles, names, casual words, and slang) and adjust ONLY its starting capitalization and '
-    'boundary punctuation so it fits seamlessly at [CURSOR].\n'
+    'Clean NEW_SPEECH: remove ONLY pure vocal fillers (um, uh, er, hmm), accidental stutters, '
+    'and words explicitly cancelled ("actually no", "wait sorry"). '
+    'NEVER drop, trim, or summarize meaningful words (keep qualifiers like "maybe", "around", '
+    'jokes, titles, names, casual words, and slang). '
+    'Adjust ONLY starting capitalization and boundary punctuation so it fits seamlessly at [CURSOR].\n'
     'Output ONLY the text to insert at [CURSOR]. NEVER include any words from EXISTING_TEXT.\n\n'
     'Example 1:\n'
     'EXISTING_TEXT: The cat [CURSOR] jumped over the fence.\n'
@@ -212,8 +215,8 @@ CONTEXT_INSERT_PROMPT = (
     'INSERT: Wednesday\n\n'
     'Example 3:\n'
     'EXISTING_TEXT: We finished the build. [CURSOR]\n'
-    "NEW_SPEECH: Um, let's ship it now.\n"
-    "INSERT: Let's ship it now."
+    "NEW_SPEECH: Um, maybe let's ship it now.\n"
+    "INSERT: Maybe let's ship it now."
 )
 
 
@@ -596,7 +599,32 @@ def detect_ollama_models(base_url='http://127.0.0.1:11434', timeout=1.0):
         return []
 
 
-def _call_ollama(base_url, model, system_prompt, user_prompt, max_tokens, timeout, num_ctx=1024):
+def _ollama_model_loaded(base_url, model, expected_ctx=DEFAULT_OLLAMA_NUM_CTX, timeout=1.0):
+    """Return True if Ollama already has this exact model loaded with matching context length."""
+    try:
+        url = validate_url(base_url, required=True)
+        parsed = urlparse(url)
+        if parsed.hostname not in LOOPBACK_HOSTS:
+            return False
+        root = url[:-len('/api/chat')] if url.endswith('/api/chat') else url
+        data = _http_json(f'{root}/api/ps', timeout=timeout)
+        target = model.strip()
+        target_latest = target if ':' in target else f'{target}:latest'
+        for item in data.get('models', []):
+            if not isinstance(item, dict):
+                continue
+            name = str(item.get('name') or item.get('model') or '').strip()
+            if name not in (target, target_latest):
+                continue
+            ctx = item.get('context_length')
+            if ctx is None or int(ctx) == int(expected_ctx):
+                return True
+        return False
+    except Exception:
+        return False
+
+
+def _call_ollama(base_url, model, system_prompt, user_prompt, max_tokens, timeout, num_ctx=DEFAULT_OLLAMA_NUM_CTX):
     endpoint = base_url if base_url.endswith('/api/chat') else f'{base_url}/api/chat'
     payload = {
         'model': model,
@@ -914,28 +942,40 @@ class PostProcessor:
         return self.public_config(detect_ollama=False)
 
     def warm_in_background(self):
-        """Keep a local Ollama cleanup model hot in VRAM when a field is focused."""
+        """Keep a local Ollama cleanup model hot in VRAM without triggering runner reloads."""
         with self.lock:
             cfg = dict(self._config)
         if cfg['provider'] != 'ollama' or not cfg['model'] or not cfg['base_url']:
             return
         with self._warm_lock:
             now = time.monotonic()
-            if now - self._last_warm < 60.0:
+            if getattr(self, '_warming', False) or (now - self._last_warm < 60.0):
                 return
+            self._warming = True
             self._last_warm = now
 
         def _warm():
             try:
+                if _ollama_model_loaded(cfg['base_url'], cfg['model'], expected_ctx=DEFAULT_OLLAMA_NUM_CTX):
+                    return
                 endpoint = cfg['base_url'] if cfg['base_url'].endswith('/api/chat') else f"{cfg['base_url']}/api/chat"
                 _http_json(
                     endpoint,
-                    payload={'model': cfg['model'], 'messages': [], 'keep_alive': '24h', 'stream': False},
-                    timeout=5.0,
+                    payload={
+                        'model': cfg['model'],
+                        'messages': [],
+                        'keep_alive': '24h',
+                        'stream': False,
+                        'options': {'num_ctx': DEFAULT_OLLAMA_NUM_CTX},
+                    },
+                    timeout=25.0,
                 )
             except Exception:
                 with self._warm_lock:
                     self._last_warm = 0.0
+            finally:
+                with self._warm_lock:
+                    self._warming = False
 
         threading.Thread(target=_warm, daemon=True).start()
 
@@ -989,7 +1029,7 @@ class PostProcessor:
             after=ctx_after if use_ctx else '',
         )
         max_tokens = max(96, min(4096, int(len(body_for_llm.split()) * 2.0) + 48))
-        num_ctx = 1024 if len(body_for_llm) < 1200 else 2048
+        num_ctx = DEFAULT_OLLAMA_NUM_CTX if len(body_for_llm) < 3500 else 4096
         try:
             if provider == 'ollama':
                 raw_out = _call_ollama(
