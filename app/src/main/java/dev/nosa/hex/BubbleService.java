@@ -33,6 +33,7 @@ public class BubbleService extends AccessibilityService {
   private boolean starting;
   private String bubbleState = "idle";
   private Runnable hold;
+  private Runnable settleCollapse;
   private final SharedPreferences.OnSharedPreferenceChangeListener appearanceListener =
       (prefs, key) -> {
         if ("bubbleSize".equals(key) || "bubbleTransparency".equals(key)
@@ -417,7 +418,11 @@ public class BubbleService extends AccessibilityService {
     else params.flags &= ~WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON;
     int width =
         bubbleDimension(
-            bubbleState.equals("recording") ? 156 : bubbleState.equals("processing") ? 112 : 56);
+            bubbleState.equals("recording")
+                ? 156
+                : (bubbleState.equals("processing") || bubbleState.equals("done") || bubbleState.equals("failed"))
+                    ? 112
+                    : bubbleState.equals("starting") ? 76 : 56);
     boolean canRetry = !busy && retryAudio != null;
     int totalWidth = width + (canRetry ? bubbleDimension(48) : 0);
     params.x += params.width - totalWidth;
@@ -514,12 +519,22 @@ public class BubbleService extends AccessibilityService {
   }
 
   void state(String text) {
+    if (settleCollapse != null) {
+      handler.removeCallbacks(settleCollapse);
+      settleCollapse = null;
+    }
     if (text.equals("■")) starting = false;
     if (bubble != null) {
       String state =
           text.equals("■")
               ? "recording"
-              : text.equals("…") ? "processing" : text.equals("starting") ? "starting" : "idle";
+              : text.equals("…")
+                  ? "processing"
+                  : text.equals("starting")
+                      ? "starting"
+                      : text.equals("done")
+                          ? "done"
+                          : text.equals("failed") ? "failed" : "idle";
       bubbleState = state;
       refreshAppearance();
       bubble.state(state);
@@ -533,6 +548,16 @@ public class BubbleService extends AccessibilityService {
                           ? "starting microphone, tap to cancel"
                           : "tap to dictate; hold to paste last transcript"));
       refreshRecovery();
+      if (state.equals("done") || state.equals("failed")) {
+        settleCollapse = () -> {
+          settleCollapse = null;
+          if (!busy && (bubbleState.equals("done") || bubbleState.equals("failed"))) {
+            bubbleState = "idle";
+            refreshAppearance();
+          }
+        };
+        handler.postDelayed(settleCollapse, state.equals("done") ? 380 : 420);
+      }
     }
   }
 
@@ -565,13 +590,14 @@ public class BubbleService extends AccessibilityService {
     // Retry is only offered when transcription actually fails; clear retained audio once delivered.
     clearRecording();
     if (current != null) current.recycle();
-    if (transcript == null || transcript.isBlank()) message("No speech detected. Try again.");
+    boolean hadTranscript = transcript != null && !transcript.isBlank();
+    if (!hadTranscript) message("No speech detected. Try again.");
     else {
       MainActivity.lastTranscript = transcript;
       MainActivity.pendingTranscript = inserted ? null : transcript;
       if (!inserted) message("Transcript saved. Focus a text field, then hold Hex to paste it.");
     }
-    reset();
+    reset(hadTranscript ? "done" : "✦");
   }
 
   enum Insertion {
@@ -668,20 +694,20 @@ public class BubbleService extends AccessibilityService {
   void fail(String message, boolean allowRetry) {
     if (!allowRetry) clearRecording();
     message(message);
-    reset();
+    reset("failed");
   }
 
   void cancel() {
     DictationService.cancelCapture();
     clearRecording();
-    reset();
+    reset("✦");
   }
 
-  private void reset() {
+  private void reset(String endState) {
     busy = false;
     starting = false;
     clearTarget();
-    state("✦");
+    state(endState);
     scheduleRefresh();
   }
 
@@ -698,6 +724,10 @@ public class BubbleService extends AccessibilityService {
 
   private void hide() {
     clearHold();
+    if (settleCollapse != null) {
+      handler.removeCallbacks(settleCollapse);
+      settleCollapse = null;
+    }
     if (bubble != null) {
       wm.removeView(overlay);
       bubble = null;

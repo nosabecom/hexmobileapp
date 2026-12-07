@@ -10,15 +10,15 @@ import android.widget.*;
 /** Local, persistent appearance controls; the preview never opens a microphone. */
 public class AppearanceActivity extends HexActivity {
   private LinearLayout column;
-  private DotScopeView idle, recording;
+  private DotScopeView idle, recording, processing;
   private SeekBar size, transparency;
   private TextView sizeLabel, transparencyLabel;
   private final Handler handler = new Handler(Looper.getMainLooper());
   private final Runnable animate =
       new Runnable() {
         public void run() {
-          recording.level(.35f + .3f * (float) Math.sin(SystemClock.uptimeMillis() / 420.0));
-          handler.postDelayed(this, 50);
+          recording.level(DotScopeView.demoLevel(SystemClock.uptimeMillis() / 1000f));
+          handler.postDelayed(this, 33);
         }
       };
 
@@ -65,8 +65,13 @@ public class AppearanceActivity extends HexActivity {
     recording.setContentDescription("Recording animation preview");
     recording.setClickable(false);
     recording.state("recording");
-    preview.addView(idle, new LinearLayout.LayoutParams(-1, dp(84)));
-    preview.addView(recording, new LinearLayout.LayoutParams(-1, dp(84)));
+    processing = new DotScopeView(this);
+    processing.setContentDescription("Processing animation preview");
+    processing.setClickable(false);
+    processing.state("processing");
+    preview.addView(idle, new LinearLayout.LayoutParams(-1, dp(72)));
+    preview.addView(recording, new LinearLayout.LayoutParams(-1, dp(72)));
+    preview.addView(processing, new LinearLayout.LayoutParams(-1, dp(72)));
 
     sizeLabel = label("", 18, 0xfff6f4f0);
     size = slider("Bubble size", 75, 150, Prefs.bubbleSize(this), "bubbleSize");
@@ -114,6 +119,7 @@ public class AppearanceActivity extends HexActivity {
     int percent = Prefs.bubbleSize(this), clear = Prefs.bubbleTransparency(this);
     idle.appearance(percent / 100f, 1 - clear / 100f);
     recording.appearance(percent / 100f, 1 - clear / 100f);
+    processing.appearance(percent / 100f, 1 - clear / 100f);
     sizeLabel.setText("Size  ·  " + percent + "%");
     transparencyLabel.setText("Transparency  ·  " + clear + "%");
   }
