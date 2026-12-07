@@ -16,6 +16,7 @@ final class RemoteTranscriber {
 
   static synchronized void prepareInBackground(Context context) {
     Customizations.syncInBackground(context);
+    ScriptTransforms.prewarmInBackground(context);
     if (Prefs.local(context) || Prefs.endpoint(context).isBlank()) return;
     Context app = context.getApplicationContext();
     String model = Prefs.get(app).getString("model", "parakeet_unified_en");
@@ -177,6 +178,10 @@ final class RemoteTranscriber {
       boolean ai = Prefs.postprocessEnabled(c) && Prefs.postprocessAi(c);
       conn.setRequestProperty("X-Hex-Postprocess", ai ? "1" : "0");
       if (ai) conn.setRequestProperty("X-Hex-Postprocess-Style", Prefs.postprocessStyle(c));
+      if (Customizations.enabled(c)) {
+        String rev = Customizations.revision(c);
+        if (!rev.isEmpty()) conn.setRequestProperty("X-Hex-Customizations-Revision", rev);
+      }
       conn.setDoOutput(true);
       conn.setRequestProperty("Content-Type", "audio/wav");
       conn.setFixedLengthStreamingMode(wav.length);

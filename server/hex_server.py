@@ -1,5 +1,6 @@
 """Private, bounded WAV transcription endpoint. Audio lives only in RAM."""
 import argparse
+import array
 import hmac
 import io
 import json
@@ -12,10 +13,18 @@ import socket
 import struct
 import threading
 import time
+import warnings
 import wave
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from customizations import CustomizationStore, MAX_SETTINGS_BYTES
 from postprocess import PostProcessor, MAX_CONFIG_BYTES, MAX_POSTPROCESS_TEXT_BYTES
+
+try:
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore', DeprecationWarning)
+        import audioop as _audioop
+except ImportError:
+    _audioop = None
 
 MAX_BYTES = 16000 * 2 * 120 + 44
 
@@ -42,8 +51,14 @@ def validate_wav(data):
             pcm = audio.readframes(frames)
             if len(pcm) != frames * 2:
                 raise ValueError("Truncated WAV")
-            energy = sum(sample[0] ** 2 for sample in struct.iter_unpack('<h', pcm))
-            return math.sqrt(energy / frames) / 32768
+            if _audioop is not None:
+                return _audioop.rms(pcm, 2) / 32768
+            samples = array.array('h')
+            samples.frombytes(pcm)
+            step = max(1, frames // 16000)
+            sampled = samples[::step]
+            energy = sum(sample * sample for sample in sampled)
+            return math.sqrt(energy / len(sampled)) / 32768
     except (wave.Error, EOFError) as error:
         raise ValueError("Invalid WAV") from error
 
@@ -52,6 +67,8 @@ def make_server(host, port, token, transcribe, model_name, store=None, customiza
     gate = threading.Lock()
 
     class Handler(BaseHTTPRequestHandler):
+        protocol_version = 'HTTP/1.1'
+
         def setup(self):
             super().setup()
             self.connection.settimeout(15)
@@ -73,6 +90,7 @@ def make_server(host, port, token, transcribe, model_name, store=None, customiza
 
         def authorized(self):
             if not hmac.compare_digest(self.headers.get('Authorization', ''), 'Bearer ' + token):
+                self.close_connection = True
                 self.reply(401, {'error': 'Unauthorized'})
                 return False
             return True
@@ -210,18 +228,24 @@ def make_server(host, port, token, transcribe, model_name, store=None, customiza
                 threading.Thread(target=download, daemon=True).start()
                 return self.reply(200, {'status': 'Requested'})
             if self.path != '/transcribe':
+                self.close_connection = True
                 return self.reply(404, {'error': 'Not found'})
             if self.headers.get('Transfer-Encoding'):
+                self.close_connection = True
                 return self.reply(400, {'error': 'Use Content-Length'})
             try:
                 length = int(self.headers.get('Content-Length', '0'))
             except ValueError:
+                self.close_connection = True
                 return self.reply(400, {'error': 'Invalid Content-Length'})
             if not 44 <= length <= MAX_BYTES:
+                self.close_connection = True
                 return self.reply(413, {'error': 'Recording too large or empty'})
             if self.headers.get('Content-Type', '').split(';')[0] != 'audio/wav':
+                self.close_connection = True
                 return self.reply(415, {'error': 'Expected audio/wav'})
             if not gate.acquire(blocking=False):
+                self.close_connection = True
                 return self.reply(429, {'error': 'Already transcribing; try again'})
             try:
                 started = time.perf_counter()
@@ -258,7 +282,8 @@ def make_server(host, port, token, transcribe, model_name, store=None, customiza
                     payload['postprocess_ms'] = postprocess_result['postprocess_ms']
                     if postprocess_result['error']:
                         payload['postprocess_error'] = postprocess_result['error']
-                if cust_snapshot is not None:
+                client_rev = self.headers.get('X-Hex-Customizations-Revision', '').strip()
+                if cust_snapshot is not None and (not client_rev or cust_snapshot.get('revision') != client_rev):
                     payload['customizations'] = cust_snapshot
                 self.reply(200, payload)
             except ValueError as error:

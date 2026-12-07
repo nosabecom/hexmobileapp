@@ -562,8 +562,8 @@ public class BubbleService extends AccessibilityService {
         inserted = insertWithInput(null, inputSnapshot, transcript) == Insertion.CONFIRMED;
       }
     }
-    if (retryAudio != null && transcript != null && !transcript.isBlank())
-      retryEdit = inserted && retryEdit != null ? retryEdit.inserted(transcript) : null;
+    // Retry is only offered when transcription actually fails; clear retained audio once delivered.
+    clearRecording();
     if (current != null) current.recycle();
     if (transcript == null || transcript.isBlank()) message("No speech detected. Try again.");
     else {
@@ -662,6 +662,11 @@ public class BubbleService extends AccessibilityService {
   }
 
   void fail(String message) {
+    fail(message, true);
+  }
+
+  void fail(String message, boolean allowRetry) {
+    if (!allowRetry) clearRecording();
     message(message);
     reset();
   }

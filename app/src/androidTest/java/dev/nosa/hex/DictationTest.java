@@ -157,21 +157,17 @@ public class DictationTest {
       assertTrue(server.models.stream().allMatch("parakeet_unified_en"::equals));
       assertEquals(lifecycle, text("Lifecycle status"));
       assertNull(MainActivity.pendingTranscript);
-      assertNotNull(retryButton());
+      assertNull("Retry must hide once transcription succeeds", retryButton());
     }
   }
 
   @Test
-  public void retryReplacesCompletedTranscriptWithoutDuplicatingIt() throws Exception {
-    try (RetryServer server = new RetryServer(200)) {
-      begin();
-      retainRecording();
-      deliver("Nosa");
-      assertEquals("Hello Nosa", text("First field"));
-      tapRetry();
-      waitFor(() -> text("First field").equals("Hello Retried words"), 5000);
-      assertNull(MainActivity.pendingTranscript);
-    }
+  public void retryIsHiddenAfterSuccessfulTranscription() throws Exception {
+    begin();
+    retainRecording();
+    deliver("Nosa");
+    assertEquals("Hello Nosa", text("First field"));
+    assertNull("Retry must not appear after a successful dictation", retryButton());
   }
 
   @Test
@@ -179,12 +175,13 @@ public class DictationTest {
     try (RetryServer server = new RetryServer(200)) {
       begin();
       retainRecording();
-      deliver("Nosa");
+      instrumentation.runOnMainSync(() -> BubbleService.instance.fail("Test failure"));
       focus("Second field");
       tapRetry();
       waitFor(() -> "Retried words".equals(MainActivity.pendingTranscript), 5000);
-      assertEquals("Hello Nosa", text("First field"));
+      assertEquals("Hello world", text("First field"));
       assertEquals("", text("Second field"));
+      assertNull(retryButton());
     }
   }
 
@@ -194,7 +191,7 @@ public class DictationTest {
       server.release = new java.util.concurrent.CountDownLatch(1);
       begin();
       retainRecording();
-      deliver("Nosa");
+      instrumentation.runOnMainSync(() -> BubbleService.instance.fail("Test failure"));
       tapRetry();
       waitFor(() -> server.requests.size() == 1, 5000);
       instrumentation.runOnMainSync(() -> BubbleService.instance.cancel());
@@ -203,7 +200,7 @@ public class DictationTest {
       server.release.countDown();
       server.thread.join(3000);
       Thread.sleep(300);
-      assertEquals("Hello Nosa", text("First field"));
+      assertEquals("Hello world", text("First field"));
       assertTrue(BubbleService.instance.isStarting(fresh));
       assertNull(MainActivity.pendingTranscript);
       instrumentation.runOnMainSync(() -> BubbleService.instance.cancel());

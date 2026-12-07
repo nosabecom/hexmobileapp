@@ -127,7 +127,8 @@ public class DictationService extends Service implements RecognitionListener {
               boolean audioReady = false;
               try {
                 ByteArrayOutputStream pcm = new ByteArrayOutputStream();
-                byte[] buf = new byte[3200];
+                byte[] buf = new byte[640];
+                int meterTick = 0;
                 while (recording && pcm.size() < 16000 * 2 * 120) {
                   int count = recorder.read(buf, 0, buf.length);
                   if (count < 0) {
@@ -136,21 +137,23 @@ public class DictationService extends Service implements RecognitionListener {
                   }
                   if (count > 0) {
                     pcm.write(buf, 0, count);
-                    double energy = 0;
-                    for (int j = 0; j + 1 < count; j += 2) {
-                      short sample = (short) ((buf[j] & 255) | (buf[j + 1] << 8));
-                      energy += (double) sample * sample;
+                    if (++meterTick % 3 == 0) {
+                      double energy = 0;
+                      for (int j = 0; j + 1 < count; j += 2) {
+                        short sample = (short) ((buf[j] & 255) | (buf[j + 1] << 8));
+                        energy += (double) sample * sample;
+                      }
+                      float db =
+                          (float)
+                              (20
+                                  * Math.log10(
+                                      Math.max(1e-6, Math.sqrt(energy / (count / 2)) / 32768)));
+                      float level = Math.max(0, Math.min(1, (db + 40) / 30));
+                      handler.post(
+                          () -> {
+                            if (!cancelled && current()) owner.level(level);
+                          });
                     }
-                    float db =
-                        (float)
-                            (20
-                                * Math.log10(
-                                    Math.max(1e-6, Math.sqrt(energy / (count / 2)) / 32768)));
-                    float level = Math.max(0, Math.min(1, (db + 40) / 30));
-                    handler.post(
-                        () -> {
-                          if (!cancelled && current()) owner.level(level);
-                        });
                   }
                 }
                 recording = false;
@@ -321,7 +324,7 @@ public class DictationService extends Service implements RecognitionListener {
     if (processed.failed()) android.widget.Toast.makeText(context,
         "Custom transformations could not run. Kept your words; check NewEra sync and Android System WebView.",
         android.widget.Toast.LENGTH_LONG).show();
-    if (processed.text().isBlank()) owner.fail("Cleanup or customizations removed all text. Check the original in transcript history.");
+    if (processed.text().isBlank()) owner.fail("Cleanup or customizations removed all text. Check the original in transcript history.", false);
     else owner.deliver(processed.text());
   }
 

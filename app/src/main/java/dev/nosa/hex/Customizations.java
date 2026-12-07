@@ -37,11 +37,16 @@ final class Customizations {
     // One transaction keeps the cached rules and their server identity together.
     Prefs.get(c).edit().putString("desktopCustomizations", snapshot.toString())
         .putString("customizationServer", server).putLong("customizationsChecked", System.currentTimeMillis()).apply();
+    ScriptTransforms.prewarmInBackground(c);
   }
 
   static boolean hasSnapshot(Context c) {
     return Prefs.endpoint(c).equals(Prefs.get(c).getString("customizationServer", ""))
         && snapshot(c).optBoolean("configured");
+  }
+
+  static String revision(Context c) {
+    return hasSnapshot(c) ? snapshot(c).optString("revision", "") : "";
   }
 
   static boolean enabled(Context c) { return Prefs.get(c).getBoolean("desktopSync", true); }

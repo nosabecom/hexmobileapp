@@ -21,11 +21,10 @@ Keep your keyboard, tap a text field, and use the movable Hex bubble to dictate.
   finishes, fails, or is cancelled, other apps return to the normal screen timeout.
   The idle bubble does not keep the phone awake. Turn this off on Hex's main screen
   to use the normal timeout everywhere. The power button still locks the phone.
-- After a server dictation finishes or fails, a small circular retry arrow appears
+- After a server dictation fails, a small circular retry arrow appears
   to the left of the bubble. Tap it to transcribe the same audio again without
-  recording. It replaces the previous words only if the original field and cursor
-  are untouched; otherwise the new result is saved for hold-to-paste recovery.
-  The most recent recording stays only in memory until the next recording,
+  recording. Once transcription succeeds, the retry arrow hides automatically.
+  The most recent recording stays only in memory until transcription succeeds, the next recording,
   cancellation, screen lock, or service exit. On-device recognition does not expose
   replayable audio, so the retry arrow is available in server mode only.
 - Replaces the current selection without dropping surrounding text. If focus,
