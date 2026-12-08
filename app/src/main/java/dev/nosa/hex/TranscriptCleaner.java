@@ -192,6 +192,17 @@ final class TranscriptCleaner {
     return false;
   }
 
+  static String formatFallbackNote(String error, boolean usedAi) {
+    if (error == null || error.isBlank()) return null;
+    String concise = error.replaceAll("\\s+", " ").trim();
+    if (concise.length() > 120) concise = concise.substring(0, 119) + "…";
+    if (usedAi) {
+      if (concise.toLowerCase(Locale.ROOT).startsWith("partial ai cleanup")) return concise;
+      return "Partial AI cleanup (" + concise + ").";
+    }
+    return "AI cleanup failed (" + concise + "); used basic cleanup.";
+  }
+
   private static String capitalizeFirstLetter(String text) {
     for (int i = 0; i < text.length(); ) {
       int code = text.codePointAt(i);

@@ -37,6 +37,7 @@ public class HistoryActivity extends SettingsScreen {
           try {
             history.clear();
             MainActivity.pendingTranscript = MainActivity.lastTranscript = null;
+            MainActivity.clearLastDictationMetadata();
             if (BubbleService.instance != null) BubbleService.instance.refreshRecovery();
             refresh();
           } catch (android.database.SQLException e) { storageError(); }
@@ -81,8 +82,15 @@ public class HistoryActivity extends SettingsScreen {
         row.setTextColor(0xfff6f4f0);
         String preview = entry.text().isBlank() ? "(Empty after customizations)" : entry.text();
         if (preview.length() > 180) preview = preview.substring(0, 180) + "…";
-        row.setText(DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT)
-            .format(new Date(entry.createdAt())) + " · " + entry.mode() + "\n" + preview);
+        String header =
+            DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT)
+                    .format(new Date(entry.createdAt()))
+                + " · "
+                + entry.mode();
+        if (!entry.error().isBlank() && !entry.mode().contains("partial")) {
+          header += " · AI fallback";
+        }
+        row.setText(header + "\n" + preview);
         row.setPadding(dp(12), dp(16), dp(12), dp(16));
         entries.addView(row, new LinearLayout.LayoutParams(-1, -2));
         row.setOnClickListener(v -> show(entry));
@@ -97,22 +105,123 @@ public class HistoryActivity extends SettingsScreen {
   }
 
   private void show(TranscriptHistory.Entry entry) {
+    final TranscriptHistory.Entry[] current = {entry};
+    LinearLayout container = new LinearLayout(this);
+    container.setOrientation(LinearLayout.VERTICAL);
+    container.setPadding(dp(20), dp(12), dp(20), dp(12));
+
+    TextView errorNote = new TextView(this);
+    errorNote.setTextColor(0xfff5c26b);
+    errorNote.setTextSize(13);
+    errorNote.setPadding(0, 0, 0, dp(8));
+    if (entry.error().isBlank()) {
+      errorNote.setVisibility(android.view.View.GONE);
+    } else {
+      errorNote.setText("AI cleanup note: " + entry.error());
+    }
+    container.addView(errorNote);
+
+    Button retryBtn = new Button(this);
+    retryBtn.setAllCaps(false);
+    boolean canRetry = !entry.original().isBlank() && !Prefs.endpoint(this).isBlank();
+    retryBtn.setVisibility(canRetry ? android.view.View.VISIBLE : android.view.View.GONE);
+    retryBtn.setText(
+        (!entry.error().isBlank() || !entry.mode().contains("AI"))
+            ? "Retry AI cleanup"
+            : "Re-run AI cleanup");
+    container.addView(retryBtn);
+
     TextView text = new TextView(this);
     text.setText(entry.text());
     text.setTextIsSelectable(true);
     text.setTextSize(17);
-    text.setPadding(dp(20), dp(12), dp(20), dp(12));
+    text.setPadding(0, dp(8), 0, dp(4));
     ScrollView scroll = new ScrollView(this);
     scroll.addView(text);
-    new AlertDialog.Builder(this).setTitle("Saved transcript · " + entry.mode())
-        .setView(scroll).setPositiveButton("Copy", (d, w) -> MainActivity.copyTranscript(this, entry.text()))
-        .setNeutralButton("More", (d, w) -> actions(entry)).setNegativeButton("Close", null).show();
+    container.addView(scroll, new LinearLayout.LayoutParams(-1, -2));
+
+    AlertDialog dialog =
+        new AlertDialog.Builder(this)
+            .setTitle("Saved transcript · " + entry.mode())
+            .setView(container)
+            .setPositiveButton(
+                "Copy", (d, w) -> MainActivity.copyTranscript(this, current[0].text()))
+            .setNeutralButton("More", (d, w) -> actions(current[0]))
+            .setNegativeButton("Close", null)
+            .show();
+
+    retryBtn.setOnClickListener(
+        v -> runRetryForEntry(current, dialog, retryBtn, errorNote, text));
+  }
+
+  private void runRetryForEntry(
+      TranscriptHistory.Entry[] current,
+      AlertDialog dialog,
+      Button retryBtn,
+      TextView errorNote,
+      TextView textView) {
+    TranscriptHistory.Entry target = current[0];
+    if (retryBtn != null) {
+      retryBtn.setEnabled(false);
+      retryBtn.setText("Retrying AI cleanup…");
+    }
+    new Thread(
+            () -> {
+              DictationService.AiRetryOutcome outcome =
+                  DictationService.retryAiCleanup(
+                      this, target.id(), target.original(), target.text(), target.mode());
+              runOnUiThread(
+                  () -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    TranscriptHistory.Entry updated =
+                        new TranscriptHistory.Entry(
+                            target.id(),
+                            target.createdAt(),
+                            outcome.text(),
+                            target.original(),
+                            outcome.mode().isBlank() ? target.mode() : outcome.mode(),
+                            target.engine(),
+                            outcome.error());
+                    current[0] = updated;
+                    refresh();
+                    Toast.makeText(this, outcome.message(), Toast.LENGTH_LONG).show();
+                    if (dialog != null && dialog.isShowing()) {
+                      dialog.setTitle("Saved transcript · " + updated.mode());
+                      if (textView != null) textView.setText(updated.text());
+                      if (errorNote != null) {
+                        if (updated.error().isBlank()) {
+                          errorNote.setVisibility(android.view.View.GONE);
+                        } else {
+                          errorNote.setText("AI cleanup note: " + updated.error());
+                          errorNote.setVisibility(android.view.View.VISIBLE);
+                        }
+                      }
+                      if (retryBtn != null) {
+                        retryBtn.setEnabled(true);
+                        retryBtn.setText(
+                            (!updated.error().isBlank() || !updated.mode().contains("AI"))
+                                ? "Retry AI cleanup"
+                                : "Re-run AI cleanup");
+                      }
+                    }
+                  });
+            },
+            "hex-history-ai-retry")
+        .start();
   }
 
   private void actions(TranscriptHistory.Entry entry) {
-    String[] actions = entry.text().equals(entry.original())
-        ? new String[] {"Copy", "Share", "Delete"}
-        : new String[] {"Copy", "Share", "View original", "Delete"};
+    java.util.ArrayList<String> list = new java.util.ArrayList<>();
+    list.add("Copy");
+    list.add("Share");
+    if (!entry.original().isBlank() && !Prefs.endpoint(this).isBlank()) {
+      list.add("Retry AI cleanup");
+    }
+    if (!entry.text().equals(entry.original())) {
+      list.add("View original");
+    }
+    list.add("Delete");
+    String[] actions = list.toArray(new String[0]);
     new AlertDialog.Builder(this).setTitle("Saved transcript")
         .setItems(actions, (d, which) -> {
           switch (actions[which]) {
@@ -122,6 +231,10 @@ public class HistoryActivity extends SettingsScreen {
             }
             case "Share" -> startActivity(Intent.createChooser(new Intent(Intent.ACTION_SEND)
                 .setType("text/plain").putExtra(Intent.EXTRA_TEXT, entry.text()), "Share transcript"));
+            case "Retry AI cleanup" -> {
+              Toast.makeText(this, "Retrying AI cleanup…", Toast.LENGTH_SHORT).show();
+              runRetryForEntry(new TranscriptHistory.Entry[] {entry}, null, null, null, null);
+            }
             case "View original" -> new AlertDialog.Builder(this).setTitle("Raw transcript (before cleanup)")
                 .setMessage(entry.original()).setPositiveButton("Copy original", (a, b) ->
                     MainActivity.copyTranscript(this, entry.original())).setNegativeButton("Close", null).show();
@@ -131,6 +244,7 @@ public class HistoryActivity extends SettingsScreen {
                     history.delete(entry.id());
                     if (entry.text().equals(MainActivity.lastTranscript)) MainActivity.lastTranscript = null;
                     if (entry.text().equals(MainActivity.pendingTranscript)) MainActivity.pendingTranscript = null;
+                    if (entry.id() == MainActivity.lastHistoryId) MainActivity.clearLastDictationMetadata();
                     if (BubbleService.instance != null) BubbleService.instance.refreshRecovery();
                     refresh();
                   } catch (android.database.SQLException e) { storageError(); }

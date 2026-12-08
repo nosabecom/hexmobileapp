@@ -14,6 +14,10 @@ import urllib.request
 MAX_POSTPROCESS_TEXT_BYTES = 64 * 1024
 MAX_CONFIG_BYTES = 16 * 1024
 DEFAULT_OLLAMA_NUM_CTX = 2048
+CHUNK_TARGET_WORDS = 135
+CHUNK_MAX_WORDS = 165
+CHUNK_MAX_CHARS = 1800
+CHUNK_MIN_TAIL_WORDS = 30
 PROVIDERS = {'rules', 'ollama', 'openai', 'anthropic'}
 STYLES = {'light', 'natural', 'polished'}
 LOOPBACK_HOSTS = {'127.0.0.1', 'localhost', '::1'}
@@ -396,6 +400,201 @@ def _preserve_prefix(text):
     if match:
         return match.group(1), match.group(2)
     return '', text
+
+
+_SENTENCE_ABBREVS = {
+    'mr', 'mrs', 'ms', 'dr', 'prof', 'sr', 'jr', 'st', 'vs', 'etc', 'eg', 'ie', 'fig', 'no',
+}
+_CLAUSE_CONJUNCTION_RE = re.compile(
+    r'\s+(?=(?:and|but|so|because|however|though|although|which|then|anyway|honestly|basically|actually)\b)',
+    re.IGNORECASE,
+)
+
+
+def _split_sentences(paragraph):
+    """Split a paragraph into sentences on terminal punctuation while ignoring common abbreviations."""
+    text = paragraph.strip()
+    if not text:
+        return []
+    sentences = []
+    start = 0
+    for match in re.finditer(r'([.!?…]["\')\]”’]?)(\s+)', text):
+        punct = match.group(1)[0]
+        if punct == '.':
+            before_dot = text[start:match.start()]
+            token_match = re.search(r"([A-Za-z.]+)$", before_dot)
+            if token_match:
+                token = token_match.group(1).replace('.', '')
+                if token.lower() in _SENTENCE_ABBREVS or (len(token) == 1 and token.isupper()):
+                    continue
+        end = match.start() + len(match.group(1))
+        part = text[start:end].strip()
+        if part:
+            sentences.append(part)
+        start = match.end()
+    tail = text[start:].strip()
+    if tail:
+        sentences.append(tail)
+    return sentences or [text]
+
+
+def _slice_by_words(text, target_words, max_chars):
+    """Fallback splitter for punctuation-free runs of text."""
+    words = text.split()
+    if not words:
+        return []
+    pieces = []
+    current = []
+    current_len = 0
+    for word in words:
+        if len(word) > max_chars:
+            if current:
+                pieces.append(' '.join(current))
+                current = []
+                current_len = 0
+            for idx in range(0, len(word), max_chars):
+                pieces.append(word[idx:idx + max_chars])
+            continue
+        added_len = len(word) + (1 if current else 0)
+        if current and (len(current) >= target_words or current_len + added_len > max_chars):
+            pieces.append(' '.join(current))
+            current = [word]
+            current_len = len(word)
+        else:
+            current.append(word)
+            current_len += added_len
+    if current:
+        pieces.append(' '.join(current))
+    return pieces
+
+
+def _split_long_unit(unit, target_words, max_words, max_chars):
+    """Break an oversized sentence along clause boundaries before falling back to word boundaries."""
+    if len(unit.split()) <= max_words and len(unit) <= max_chars:
+        return [unit]
+    for pattern in (
+        re.compile(r'(?<=[;:—–])\s+'),
+        re.compile(r'(?<=,)\s+'),
+        _CLAUSE_CONJUNCTION_RE,
+    ):
+        parts = [p.strip() for p in pattern.split(unit) if p.strip()]
+        if len(parts) > 1:
+            refined = []
+            for part in parts:
+                if len(part.split()) > max_words or len(part) > max_chars:
+                    refined.extend(_split_long_unit(part, target_words, max_words, max_chars))
+                else:
+                    refined.append(part)
+            return refined
+    return _slice_by_words(unit, target_words, max_chars)
+
+
+def _split_into_segments(
+    text,
+    target_words=CHUNK_TARGET_WORDS,
+    max_words=CHUNK_MAX_WORDS,
+    max_chars=CHUNK_MAX_CHARS,
+):
+    """Split long transcripts into (chunk_text, leading_separator) pairs on sentence/clause boundaries."""
+    stripped = (text or '').strip()
+    if not stripped:
+        return []
+    if len(stripped.split()) <= max_words and len(stripped) <= max_chars:
+        return [(stripped, '')]
+
+    atomic_units = []
+    tokens = re.split(r'(\n+)', stripped)
+    pending_sep = ''
+    for token in tokens:
+        if not token:
+            continue
+        if token.startswith('\n'):
+            pending_sep = token
+            continue
+        para = token.strip()
+        if not para:
+            continue
+        sentences = _split_sentences(para)
+        for s_idx, sentence in enumerate(sentences):
+            unit_sep = pending_sep if (s_idx == 0 and atomic_units) else (' ' if atomic_units else '')
+            sub_units = _split_long_unit(sentence, target_words, max_words, max_chars)
+            for sub_idx, sub in enumerate(sub_units):
+                atomic_units.append((sub, unit_sep if sub_idx == 0 else ' '))
+        pending_sep = ''
+
+    chunks = []
+    current_text = ''
+    current_sep = ''
+    current_words = 0
+    soft_floor = int(target_words * 0.75)
+
+    for unit, sep in atomic_units:
+        u_words = len(unit.split())
+        if not current_text:
+            current_text = unit
+            current_sep = sep
+            current_words = u_words
+            continue
+        candidate_len = len(current_text) + len(sep) + len(unit)
+        fits_target = (current_words + u_words <= target_words) and (candidate_len <= max_chars)
+        fits_max = (
+            current_words < soft_floor
+            and (current_words + u_words <= max_words)
+            and (candidate_len <= max_chars)
+        )
+        if fits_target or fits_max:
+            current_text = current_text + sep + unit
+            current_words += u_words
+        else:
+            chunks.append((current_text, current_sep))
+            current_text = unit
+            current_sep = sep
+            current_words = u_words
+    if current_text:
+        chunks.append((current_text, current_sep))
+
+    # Merge a tiny dangling tail into the previous chunk when it still fits comfortably.
+    if len(chunks) >= 2:
+        last_text, last_sep = chunks[-1]
+        prev_text, prev_sep = chunks[-2]
+        if (
+            len(last_text.split()) < CHUNK_MIN_TAIL_WORDS
+            and len(prev_text.split()) + len(last_text.split()) <= max_words + 25
+            and len(prev_text) + len(last_sep) + len(last_text) <= max_chars + 250
+        ):
+            chunks[-2] = (prev_text + last_sep + last_text, prev_sep)
+            chunks.pop()
+
+    return chunks
+
+
+def split_into_chunks(
+    text,
+    target_words=CHUNK_TARGET_WORDS,
+    max_words=CHUNK_MAX_WORDS,
+    max_chars=CHUNK_MAX_CHARS,
+):
+    """Split text into sentence/clause-aware chunks sized for small local cleanup models."""
+    return [chunk for chunk, _ in _split_into_segments(text, target_words, max_words, max_chars)]
+
+
+def _join_segments(cleaned_segments):
+    """Rejoin cleaned (text, leading_separator) pairs, skipping empty chunks cleanly."""
+    parts = []
+    pending_newline = ''
+    for text, sep in cleaned_segments:
+        piece = (text or '').strip()
+        if not piece:
+            if '\n' in sep and parts:
+                pending_newline = sep if len(sep) > len(pending_newline) else pending_newline
+            continue
+        if not parts:
+            parts.append(piece)
+        else:
+            joiner = pending_newline or sep or ' '
+            parts.append(joiner + piece)
+        pending_newline = ''
+    return ''.join(parts)
 
 
 def rule_clean(text):
@@ -979,6 +1178,40 @@ class PostProcessor:
 
         threading.Thread(target=_warm, daemon=True).start()
 
+    def _invoke_llm(self, cfg, system_prompt, user_prompt, max_tokens):
+        provider = cfg['provider']
+        if provider == 'ollama':
+            return _call_ollama(
+                cfg['base_url'],
+                cfg['model'],
+                system_prompt,
+                user_prompt,
+                max_tokens,
+                cfg['timeout_s'],
+                num_ctx=DEFAULT_OLLAMA_NUM_CTX,
+            )
+        if provider == 'openai':
+            return _call_openai(
+                cfg['base_url'],
+                cfg['model'],
+                cfg['api_key'],
+                system_prompt,
+                user_prompt,
+                max_tokens,
+                cfg['timeout_s'],
+            )
+        if provider == 'anthropic':
+            return _call_anthropic(
+                cfg['base_url'],
+                cfg['model'],
+                cfg['api_key'],
+                system_prompt,
+                user_prompt,
+                max_tokens,
+                cfg['timeout_s'],
+            )
+        raise ValueError('Unsupported provider')
+
     def clean(self, raw_text, vocabulary=None, style=None, before='', after=''):
         """Clean raw transcript. Never raises on LLM failure; falls back cleanly to rules."""
         started = time.perf_counter()
@@ -1019,68 +1252,152 @@ class PostProcessor:
             prefix = ''
 
         use_ctx = has_context and not prefix
-        system_prompt, user_prompt = build_messages(
-            body_for_llm,
-            style=active_style,
-            vocabulary=vocabulary,
-            custom_instructions=cfg['custom_instructions'],
-            system_prompt=cfg.get('system_prompt', ''),
-            before=ctx_before if use_ctx else '',
-            after=ctx_after if use_ctx else '',
-        )
-        max_tokens = max(96, min(4096, int(len(body_for_llm.split()) * 2.0) + 48))
-        num_ctx = DEFAULT_OLLAMA_NUM_CTX if len(body_for_llm) < 3500 else 4096
-        try:
-            if provider == 'ollama':
-                raw_out = _call_ollama(
-                    cfg['base_url'], cfg['model'], system_prompt, user_prompt, max_tokens, cfg['timeout_s'],
-                    num_ctx=num_ctx,
-                )
-            elif provider == 'openai':
-                raw_out = _call_openai(
-                    cfg['base_url'], cfg['model'], cfg['api_key'], system_prompt, user_prompt, max_tokens, cfg['timeout_s']
-                )
-            elif provider == 'anthropic':
-                raw_out = _call_anthropic(
-                    cfg['base_url'], cfg['model'], cfg['api_key'], system_prompt, user_prompt, max_tokens, cfg['timeout_s']
-                )
-            else:
-                raise ValueError('Unsupported provider')
-            if use_ctx:
-                raw_out = fit_to_context(raw_out, ctx_before, ctx_after)
-            cleaned = sanitize_llm_output(raw_out, body_for_llm)
-            if use_ctx:
-                cleaned = fit_to_context(cleaned, ctx_before, ctx_after)
-            if prefix and cleaned:
-                cleaned = prefix + cleaned
-            return {
-                'text': cleaned,
-                'raw_text': raw_text,
-                'postprocessed': True,
-                'backend': provider,
-                'postprocess_ms': round((time.perf_counter() - started) * 1000),
-                'error': None,
-            }
-        except urllib.error.HTTPError as err:
-            err.close()
-            error_msg = f'{provider} returned HTTP {err.code}'
-        except urllib.error.URLError:
-            error_msg = f'Could not reach {provider} endpoint'
-        except TimeoutError:
-            error_msg = f'{provider} timed out'
-        except ValueError as err:
-            error_msg = str(err)
-        except Exception:
-            error_msg = f'{provider} cleanup failed'
+        segments = _split_into_segments(body_for_llm)
+        if len(segments) <= 1:
+            system_prompt, user_prompt = build_messages(
+                body_for_llm,
+                style=active_style,
+                vocabulary=vocabulary,
+                custom_instructions=cfg['custom_instructions'],
+                system_prompt=cfg.get('system_prompt', ''),
+                before=ctx_before if use_ctx else '',
+                after=ctx_after if use_ctx else '',
+            )
+            max_tokens = max(96, min(1024, int(len(body_for_llm.split()) * 2.0) + 64))
+            try:
+                raw_out = self._invoke_llm(cfg, system_prompt, user_prompt, max_tokens)
+                if use_ctx:
+                    raw_out = fit_to_context(raw_out, ctx_before, ctx_after)
+                cleaned = sanitize_llm_output(raw_out, body_for_llm)
+                if use_ctx:
+                    cleaned = fit_to_context(cleaned, ctx_before, ctx_after)
+                if prefix and cleaned:
+                    cleaned = prefix + cleaned
+                return {
+                    'text': cleaned,
+                    'raw_text': raw_text,
+                    'postprocessed': True,
+                    'backend': provider,
+                    'postprocess_ms': round((time.perf_counter() - started) * 1000),
+                    'error': None,
+                }
+            except urllib.error.HTTPError as err:
+                err.close()
+                error_msg = f'{provider} returned HTTP {err.code}'
+            except urllib.error.URLError:
+                error_msg = f'Could not reach {provider} endpoint'
+            except TimeoutError:
+                error_msg = f'{provider} timed out'
+            except ValueError as err:
+                error_msg = str(err)
+            except Exception:
+                error_msg = f'{provider} cleanup failed'
 
-        fallback = rule_clean(raw_text)
-        if has_context and not prefix:
-            fallback = fit_to_context(fallback, ctx_before, ctx_after)
+            fallback = rule_clean(raw_text)
+            if has_context and not prefix:
+                fallback = fit_to_context(fallback, ctx_before, ctx_after)
+            return {
+                'text': fallback,
+                'raw_text': raw_text,
+                'postprocessed': False,
+                'backend': 'rules',
+                'postprocess_ms': round((time.perf_counter() - started) * 1000),
+                'error': error_msg,
+            }
+
+        # Multi-chunk cleanup for long dictations: keep every call well inside num_ctx=2048
+        # so Ollama never reloads mid-request and small models stay faithful to every sentence.
+        cleaned_segments = []
+        ai_chunks = 0
+        first_error = None
+        consecutive_timeouts = 0
+        aborted = False
+
+        for chunk_text, sep in segments:
+            if aborted:
+                cleaned_segments.append((rule_clean(chunk_text), sep))
+                continue
+            system_prompt, user_prompt = build_messages(
+                chunk_text,
+                style=active_style,
+                vocabulary=vocabulary,
+                custom_instructions=cfg['custom_instructions'],
+                system_prompt=cfg.get('system_prompt', ''),
+            )
+            max_tokens = max(96, min(1024, int(len(chunk_text.split()) * 2.0) + 64))
+            try:
+                raw_out = self._invoke_llm(cfg, system_prompt, user_prompt, max_tokens)
+                cleaned_chunk = sanitize_llm_output(raw_out, chunk_text)
+                cleaned_segments.append((cleaned_chunk, sep))
+                ai_chunks += 1
+                consecutive_timeouts = 0
+            except urllib.error.HTTPError as err:
+                err.close()
+                err_msg = f'{provider} returned HTTP {err.code}'
+                if first_error is None:
+                    first_error = err_msg
+                cleaned_segments.append((rule_clean(chunk_text), sep))
+                aborted = True
+            except urllib.error.URLError:
+                err_msg = f'Could not reach {provider} endpoint'
+                if first_error is None:
+                    first_error = err_msg
+                cleaned_segments.append((rule_clean(chunk_text), sep))
+                aborted = True
+            except TimeoutError:
+                err_msg = f'{provider} timed out'
+                if first_error is None:
+                    first_error = err_msg
+                cleaned_segments.append((rule_clean(chunk_text), sep))
+                consecutive_timeouts += 1
+                if ai_chunks == 0 or consecutive_timeouts >= 2:
+                    aborted = True
+            except ValueError as err:
+                err_msg = str(err)
+                if first_error is None:
+                    first_error = err_msg
+                cleaned_segments.append((rule_clean(chunk_text), sep))
+            except Exception:
+                err_msg = f'{provider} cleanup failed'
+                if first_error is None:
+                    first_error = err_msg
+                cleaned_segments.append((rule_clean(chunk_text), sep))
+                if ai_chunks == 0:
+                    aborted = True
+
+        total_chunks = len(segments)
+        if ai_chunks == 0:
+            fallback = rule_clean(raw_text)
+            if has_context and not prefix:
+                fallback = fit_to_context(fallback, ctx_before, ctx_after)
+            return {
+                'text': fallback,
+                'raw_text': raw_text,
+                'postprocessed': False,
+                'backend': 'rules',
+                'postprocess_ms': round((time.perf_counter() - started) * 1000),
+                'error': first_error or f'{provider} cleanup failed',
+                'chunks_total': total_chunks,
+                'chunks_ai': 0,
+            }
+
+        joined = _join_segments(cleaned_segments)
+        if use_ctx:
+            joined = fit_to_context(joined, ctx_before, ctx_after)
+        if prefix and joined:
+            joined = prefix + joined
+        partial_error = (
+            None
+            if ai_chunks == total_chunks
+            else f'Partial AI cleanup ({ai_chunks}/{total_chunks} parts cleaned; {first_error})'
+        )
         return {
-            'text': fallback,
+            'text': joined,
             'raw_text': raw_text,
-            'postprocessed': False,
-            'backend': 'rules',
+            'postprocessed': True,
+            'backend': provider,
             'postprocess_ms': round((time.perf_counter() - started) * 1000),
-            'error': error_msg,
+            'error': partial_error,
+            'chunks_total': total_chunks,
+            'chunks_ai': ai_chunks,
         }

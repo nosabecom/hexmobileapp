@@ -91,4 +91,27 @@ public class TranscriptCleanerTest {
         TranscriptCleaner.applyBoundarySpacing("Around 3.", "Let's meet tomorrow.", ""));
     assertEquals("test", TranscriptCleaner.applyBoundarySpacing("test", "(", ")"));
   }
+
+  @Test
+  public void formatsCleanupFallbackNotesWithRealReasons() {
+    assertNull(TranscriptCleaner.formatFallbackNote(null, false));
+    assertNull(TranscriptCleaner.formatFallbackNote("   ", false));
+    assertEquals(
+        "AI cleanup failed (ollama timed out); used basic cleanup.",
+        TranscriptCleaner.formatFallbackNote("ollama timed out", false));
+    assertEquals(
+        "AI cleanup failed (Cleanup dropped too many words); used basic cleanup.",
+        TranscriptCleaner.formatFallbackNote("Cleanup dropped\n  too many words", false));
+    assertEquals(
+        "Partial AI cleanup (3/4 parts cleaned; ollama timed out)",
+        TranscriptCleaner.formatFallbackNote(
+            "Partial AI cleanup (3/4 parts cleaned; ollama timed out)", true));
+    assertEquals(
+        "Partial AI cleanup (1 chunk timed out).",
+        TranscriptCleaner.formatFallbackNote("1 chunk timed out", true));
+    String veryLong = "x".repeat(200);
+    String formatted = TranscriptCleaner.formatFallbackNote(veryLong, false);
+    assertTrue(formatted.contains("…"));
+    assertTrue(formatted.length() < 180);
+  }
 }

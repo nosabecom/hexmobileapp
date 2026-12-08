@@ -52,4 +52,22 @@ public class HistoryTest {
       assertTrue(store.search("' OR 1=1 --", 100).isEmpty());
     }
   }
+
+  @Test public void persistsCleanupErrorsAndUpdatesInPlaceAfterRetry() {
+    try (TranscriptHistory store = new TranscriptHistory(context, database)) {
+      long id = store.add("Basic cleaned rant.", "Um, basic cleaned rant.", "Global · Cleaned", "server", "ollama timed out");
+      assertTrue(id > 0);
+      var before = store.search("", 10);
+      assertEquals(1, before.size());
+      assertEquals("ollama timed out", before.get(0).error());
+
+      store.update(id, "Polished AI rant.", "Global · AI", "");
+      var after = store.search("", 10);
+      assertEquals(1, after.size());
+      assertEquals("Polished AI rant.", after.get(0).text());
+      assertEquals("Global · AI", after.get(0).mode());
+      assertEquals("", after.get(0).error());
+      assertEquals("Um, basic cleaned rant.", after.get(0).original());
+    }
+  }
 }

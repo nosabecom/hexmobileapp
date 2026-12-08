@@ -149,6 +149,18 @@ final class RemoteTranscriber {
     }
   }
 
+  static TranscriptResult postprocessDetailed(Context c, String text, String style)
+      throws Exception {
+    JSONObject response = postprocess(c, text, style);
+    String cleaned = response.optString("text", text);
+    String raw = response.has("raw_text") ? response.optString("raw_text", text) : text;
+    boolean postprocessed = response.optBoolean("postprocessed", false);
+    String backend = response.optString("backend", "");
+    String error = response.isNull("error") ? null : response.optString("error", null);
+    if (error != null && error.isBlank()) error = null;
+    return new TranscriptResult(cleaned, raw, postprocessed, backend, error);
+  }
+
   static void pullPostprocessModel(Context c, String model) throws Exception {
     HttpURLConnection conn = connect(c, "/postprocess/pull");
     try {

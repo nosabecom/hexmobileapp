@@ -12,12 +12,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from customizations import CustomizationStore
 from hex_server import make_server
 from postprocess import (
+    DEFAULT_OLLAMA_NUM_CTX,
     PostProcessor,
     build_messages,
     fit_to_context,
     rule_clean,
     sanitize_llm_output,
     select_vocabulary,
+    split_into_chunks,
     validate_url,
 )
 from test_server import wav
@@ -221,6 +223,36 @@ class PromptAndGuardrailTests(unittest.TestCase):
                     'https://api.openai.com/v1?x=1']:
             with self.assertRaises(ValueError):
                 validate_url(bad, required=True)
+
+    def test_split_into_chunks_respects_sentences_clauses_paragraphs_and_abbreviations(self):
+        short = 'Just a normal short sentence under the threshold.'
+        self.assertEqual(split_into_chunks(short), [short])
+
+        # Multi-sentence rant (~380 words) splits cleanly at sentence boundaries around 120-165 words.
+        sentences = [
+            f'Sentence number {i} talks about Dr. Smith and how the group chat rant keeps going on with extra details.'
+            for i in range(24)
+        ]
+        long_rant = ' '.join(sentences)
+        chunks = split_into_chunks(long_rant)
+        self.assertGreaterEqual(len(chunks), 3)
+        for chunk in chunks:
+            self.assertLessEqual(len(chunk.split()), 190)
+            self.assertTrue(chunk.endswith('.'))
+        self.assertEqual(' '.join(chunks), long_rant)
+        # Abbreviation "Dr." must not cause an awkward split right after "Dr.".
+        self.assertFalse(any(c.endswith('Dr.') for c in chunks))
+
+        # Punctuation-free run-on rant splits on spoken clauses/words and preserves all words.
+        run_on = ' '.join(
+            f'honestly thing{i} happened and then another detail{i} showed up because nobody checked the logs'
+            for i in range(25)
+        )
+        run_on_chunks = split_into_chunks(run_on)
+        self.assertGreaterEqual(len(run_on_chunks), 2)
+        self.assertEqual(' '.join(run_on_chunks), run_on)
+        for chunk in run_on_chunks:
+            self.assertLessEqual(len(chunk.split()), 190)
 
 
 class ProviderAndServerIntegrationTests(unittest.TestCase):
@@ -495,6 +527,86 @@ class ProviderAndServerIntegrationTests(unittest.TestCase):
                 server.server_close()
                 thread.join()
                 mock_llm.close()
+
+    def test_long_rant_chunks_keep_ollama_num_ctx_2048_and_isolate_guardrail_fallback(self):
+        # Build a ~420-word rant across 2 paragraphs (well over 3,500 chars to verify num_ctx never bumps to 4096).
+        para1 = ' '.join(
+            f'Um, sentence {i} explains why this long group chat message really needs accurate punctuation and flow.'
+            for i in range(20)
+        )
+        para2 = ' '.join(
+            f'Uh, paragraph two line {i} keeps going with more thoughts so we definitely exceed three thousand five hundred characters easily.'
+            for i in range(20)
+        )
+        rant = para1 + '\n\n' + para2
+        self.assertGreater(len(rant), 3500)
+
+        call_state = {'count': 0, 'fail_second': False}
+
+        def responder(method, path, headers, body):
+            if path != '/api/chat':
+                return 404, {}
+            call_state['count'] += 1
+            # Every single chunk MUST stay at num_ctx=2048 so Ollama never reloads mid-rant.
+            self.assertEqual(body.get('options', {}).get('num_ctx'), DEFAULT_OLLAMA_NUM_CTX)
+            user_msg = body['messages'][1]['content']
+            inner = user_msg.split('<transcript>', 1)[1].rsplit('</transcript>', 1)[0]
+            if call_state['fail_second'] and call_state['count'] == 2:
+                # Simulate a small model summarizing chunk 2 and tripping the 68% deletion guardrail.
+                return 200, {'message': {'content': 'Short summary.'}}
+            return 200, {'message': {'content': rule_clean(inner)}}
+
+        mock = MockLLMServer(responder)
+        try:
+            pp = PostProcessor(defaults={'provider': 'ollama', 'base_url': mock.url, 'model': 'qwen2.5:3b'})
+
+            # Case 1: All chunks succeed cleanly.
+            res = pp.clean(rant)
+            self.assertTrue(res['postprocessed'])
+            self.assertEqual(res['backend'], 'ollama')
+            self.assertIsNone(res['error'])
+            self.assertGreaterEqual(res['chunks_total'], 3)
+            self.assertEqual(res['chunks_ai'], res['chunks_total'])
+            self.assertIn('\n\n', res['text'])
+            self.assertNotIn('Um,', res['text'])
+            self.assertNotIn('Uh,', res['text'])
+
+            # Case 2: Chunk 2 trips the deletion guardrail; other chunks still succeed with AI,
+            # chunk 2 falls back to rule_clean, and a clear partial-cleanup note is returned.
+            call_state['count'] = 0
+            call_state['fail_second'] = True
+            partial = pp.clean(rant)
+            self.assertTrue(partial['postprocessed'])
+            self.assertEqual(partial['backend'], 'ollama')
+            self.assertEqual(partial['chunks_ai'], partial['chunks_total'] - 1)
+            self.assertIsNotNone(partial['error'])
+            self.assertIn('Partial AI cleanup', partial['error'])
+            self.assertIn('dropped too many words', partial['error'])
+            # No words lost — chunk 2 fell back cleanly instead of outputting "Short summary."
+            self.assertNotIn('Short summary.', partial['text'])
+            self.assertIn('Sentence 0', partial['text'])
+            self.assertIn('Paragraph two line 19', partial['text'])
+        finally:
+            mock.close()
+
+    def test_long_rant_aborts_immediately_on_endpoint_http_failure(self):
+        attempts = {'count': 0}
+
+        def responder(method, path, headers, body):
+            attempts['count'] += 1
+            return 503, {'error': 'unavailable'}
+
+        mock = MockLLMServer(responder)
+        try:
+            rant = ' '.join(f'Um, sentence {i} keeps going on and on for testing fail fast.' for i in range(30))
+            pp = PostProcessor(defaults={'provider': 'ollama', 'base_url': mock.url, 'model': 'qwen2.5:3b'})
+            res = pp.clean(rant)
+            self.assertFalse(res['postprocessed'])
+            self.assertEqual(res['backend'], 'rules')
+            self.assertEqual(res['error'], 'ollama returned HTTP 503')
+            self.assertEqual(attempts['count'], 1)
+        finally:
+            mock.close()
 
 
 if __name__ == '__main__':

@@ -234,12 +234,16 @@ public class DictationService extends Service implements RecognitionListener {
     }
   }
 
+  record AiRetryOutcome(
+      boolean success, String text, String mode, String error, String message) {}
+
   private record PipelineOutput(
       String rawOriginal,
       String finalText,
       Customizations.Result processed,
       String historyMode,
-      String fallbackNote) {}
+      String fallbackNote,
+      String cleanupError) {}
 
   private static PipelineOutput runPipeline(
       Context context,
@@ -271,11 +275,79 @@ public class DictationService extends Service implements RecognitionListener {
         && (!before.isEmpty() || !after.isEmpty())) {
       finalText = TranscriptCleaner.applyBoundarySpacing(finalText, before, after);
     }
+    String cleanupError = result.error() == null ? "" : result.error().trim();
     String mode = processed.mode();
-    if (usedAi) mode += " · AI";
+    if (usedAi) mode += cleanupError.isEmpty() ? " · AI" : " · AI (partial)";
     else if (usedBasic) mode += " · Cleaned";
-    String note = result.error() != null ? "AI cleanup unavailable; used basic cleanup." : null;
-    return new PipelineOutput(raw, finalText, processed, mode, note);
+    String note = TranscriptCleaner.formatFallbackNote(cleanupError, usedAi);
+    return new PipelineOutput(raw, finalText, processed, mode, note, cleanupError);
+  }
+
+  /** Re-run AI cleanup on a saved raw transcript via Godseye's /postprocess endpoint. */
+  static AiRetryOutcome retryAiCleanup(
+      Context context,
+      long historyId,
+      String rawText,
+      String previousText,
+      String previousMode) {
+    Context app = context.getApplicationContext();
+    String safePrevMode = previousMode == null ? "" : previousMode;
+    if (rawText == null || rawText.isBlank()) {
+      return new AiRetryOutcome(false, previousText, safePrevMode, "No raw transcript available.", "No raw transcript available to clean.");
+    }
+    if (Prefs.endpoint(app).isBlank()) {
+      return new AiRetryOutcome(false, previousText, safePrevMode, "No Godseye server configured.", "Configure your Godseye server in Hex first.");
+    }
+    try {
+      RemoteTranscriber.TranscriptResult result =
+          RemoteTranscriber.postprocessDetailed(app, rawText, Prefs.postprocessStyle(app));
+      boolean usedAi =
+          result.postprocessed()
+              && !result.backend().isEmpty()
+              && !"rules".equals(result.backend())
+              && !"none".equals(result.backend());
+      String error = result.error() == null ? "" : result.error().trim();
+      if (!usedAi) {
+        String reason =
+            !error.isEmpty()
+                ? error
+                : "Server is set to rules-only cleanup. Pick an AI model in Transcript cleanup.";
+        if (historyId >= 0) {
+          try (TranscriptHistory history = new TranscriptHistory(app)) {
+            history.update(historyId, previousText, safePrevMode, reason);
+          } catch (android.database.SQLException ignored) {
+          }
+        }
+        if (historyId >= 0 && historyId == MainActivity.lastHistoryId) {
+          MainActivity.lastCleanupError = reason;
+        }
+        return new AiRetryOutcome(
+            false, previousText, safePrevMode, reason, "AI cleanup failed: " + reason);
+      }
+      Customizations.Result processed = Customizations.process(app, result.text());
+      String finalText = processed.text();
+      String mode = processed.mode() + (error.isEmpty() ? " · AI" : " · AI (partial)");
+      if (historyId >= 0) {
+        try (TranscriptHistory history = new TranscriptHistory(app)) {
+          history.update(historyId, finalText, mode, error);
+        } catch (android.database.SQLException ignored) {
+        }
+      }
+      MainActivity.updateAfterAiRetry(historyId, previousText, finalText, mode, error);
+      String note =
+          error.isEmpty()
+              ? "AI cleanup updated."
+              : TranscriptCleaner.formatFallbackNote(error, true);
+      return new AiRetryOutcome(true, finalText, mode, error, note);
+    } catch (Exception e) {
+      String detail = e.getMessage();
+      String reason =
+          (detail != null && !detail.isBlank())
+              ? detail.trim()
+              : "Could not reach Godseye /postprocess.";
+      return new AiRetryOutcome(
+          false, previousText, safePrevMode, reason, "AI cleanup failed: " + reason);
+    }
   }
 
   private void complete(String text) {
@@ -347,13 +419,22 @@ public class DictationService extends Service implements RecognitionListener {
   private static void deliverProcessed(
       Context context, BubbleService owner, PipelineOutput output, String engine) {
     Customizations.Result processed = output.processed();
+    long historyId = -1;
     try (TranscriptHistory history = new TranscriptHistory(context)) {
-      history.add(processed.text(), output.rawOriginal(), output.historyMode(), engine);
+      historyId =
+          history.add(
+              processed.text(),
+              output.rawOriginal(),
+              output.historyMode(),
+              engine,
+              output.cleanupError());
     } catch (android.database.SQLException e) {
       android.widget.Toast.makeText(context, "Could not save history. Check available phone storage.", android.widget.Toast.LENGTH_LONG).show();
     }
+    MainActivity.recordLastDictation(
+        output.rawOriginal(), output.cleanupError(), output.historyMode(), historyId);
     if (output.fallbackNote() != null) {
-      android.widget.Toast.makeText(context, output.fallbackNote(), android.widget.Toast.LENGTH_SHORT).show();
+      android.widget.Toast.makeText(context, output.fallbackNote(), android.widget.Toast.LENGTH_LONG).show();
     }
     if (processed.failed()) android.widget.Toast.makeText(context,
         "Custom transformations could not run. Kept your words; check NewEra sync and Android System WebView.",
