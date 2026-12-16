@@ -54,7 +54,7 @@ def score_case(case: dict, got: str) -> tuple[bool, list[str]]:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Benchmark a Hex cleanup model.")
-    parser.add_argument("--provider", default="ollama", choices=["rules", "ollama", "openai", "anthropic"])
+    parser.add_argument("--provider", default="ollama", choices=["rules", "bundled", "ollama", "openai", "anthropic"])
     parser.add_argument("--base-url", default="")
     parser.add_argument("--model", default="hex-cleanup")
     parser.add_argument("--api-key", default="")
@@ -81,7 +81,9 @@ def main() -> int:
             "model": args.model,
             "api_key": args.api_key or None,
             "timeout_s": 20.0,
-        }
+        },
+        models_dir=ROOT / "server" / "models",
+        backend="vulkan" if sys.platform == "win32" else "auto",
     )
 
     passed = 0
@@ -134,6 +136,7 @@ def main() -> int:
             print(f"  {cid:8s} ({', '.join(reasons)}){err_tag}")
             print(f"    exp: {exp!r}")
             print(f"    got: {got!r}")
+    pp.close()
     return 0
 
 

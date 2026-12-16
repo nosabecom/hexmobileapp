@@ -11,6 +11,8 @@ import urllib.error
 from urllib.parse import urlparse
 import urllib.request
 
+from cleanup_runtime import BundledCleanupRuntime
+
 MAX_POSTPROCESS_TEXT_BYTES = 64 * 1024
 MAX_CONFIG_BYTES = 16 * 1024
 DEFAULT_OLLAMA_NUM_CTX = 2048
@@ -18,11 +20,12 @@ CHUNK_TARGET_WORDS = 135
 CHUNK_MAX_WORDS = 165
 CHUNK_MAX_CHARS = 1800
 CHUNK_MIN_TAIL_WORDS = 30
-PROVIDERS = {'rules', 'ollama', 'openai', 'anthropic'}
+PROVIDERS = {'rules', 'bundled', 'ollama', 'openai', 'anthropic'}
 STYLES = {'light', 'natural', 'polished'}
 LOOPBACK_HOSTS = {'127.0.0.1', 'localhost', '::1'}
 
 DEFAULT_URLS = {
+    'bundled': '',
     'ollama': 'http://127.0.0.1:11434',
     'openai': 'http://127.0.0.1:8080/v1',
     'anthropic': 'https://api.anthropic.com',
@@ -437,9 +440,47 @@ def fit_to_context(text, before='', after=''):
     return cleaned
 
 
+_SPOKEN_NUMBER_WORDS = {
+    'zero', 'oh', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine',
+    'ten', 'eleven', 'twelve', 'thirteen', 'fourteen', 'fifteen', 'sixteen', 'seventeen',
+    'eighteen', 'nineteen', 'twenty', 'thirty', 'forty', 'fifty', 'sixty', 'seventy',
+    'eighty', 'ninety', 'hundred', 'thousand', 'million', 'billion', 'trillion',
+    'first', 'second', 'third', 'fourth', 'fifth', 'sixth', 'seventh', 'eighth', 'ninth',
+    'tenth', 'eleventh', 'twelfth', 'thirteenth', 'fourteenth', 'fifteenth', 'sixteenth',
+    'seventeenth', 'eighteenth', 'nineteenth', 'twentieth', 'thirtieth',
+    'dollar', 'dollars', 'cent', 'cents', 'buck', 'bucks', 'percent', 'percentage',
+    'am', 'pm', "o'clock", 'oclock', 'point', 'half', 'quarter', 'noon', 'midnight',
+}
+
+
 def _non_filler_word_count(text):
     words = re.findall(r"[A-Za-z0-9']+", text.lower())
     return sum(1 for w in words if w not in FILLER_WORDS)
+
+
+def _number_compressed_word_count(text):
+    """Count content units while collapsing spoken number/currency/time phrases to 1 unit each."""
+    words = [w for w in re.findall(r"[A-Za-z0-9']+", text.lower()) if w not in FILLER_WORDS]
+    units = 0
+    i = 0
+    n = len(words)
+    while i < n:
+        if words[i] in _SPOKEN_NUMBER_WORDS or words[i].isdigit():
+            units += 1
+            i += 1
+            while i < n:
+                if words[i] in _SPOKEN_NUMBER_WORDS or words[i].isdigit():
+                    i += 1
+                elif words[i] in ('and', 'a') and i + 1 < n and (
+                    words[i + 1] in _SPOKEN_NUMBER_WORDS or words[i + 1].isdigit()
+                ):
+                    i += 1
+                else:
+                    break
+        else:
+            units += 1
+            i += 1
+    return units
 
 
 def sanitize_llm_output(output, raw_text):
@@ -487,7 +528,13 @@ def sanitize_llm_output(output, raw_text):
     # Guardrail against silently dropping content words when no cancellation cue was spoken.
     if raw_content >= 6 and not CANCEL_CUE_RE.search(raw_stripped):
         out_content = _non_filler_word_count(cleaned)
-        if out_content < int(raw_content * 0.68):
+        # Allow natural word-count shrinkage when spelled-out numbers/currency/times are formatted as digits.
+        effective_raw = (
+            _number_compressed_word_count(raw_stripped)
+            if re.search(r'\d', cleaned)
+            else raw_content
+        )
+        if out_content < int(effective_raw * 0.68):
             raise ValueError('Cleanup dropped too many words without a cancellation cue')
 
     return cleaned
@@ -1011,14 +1058,19 @@ def _call_anthropic(base_url, model, api_key, system_prompt, user_prompt, max_to
 class PostProcessor:
     """Thread-safe configuration store and post-processing runner."""
 
-    def __init__(self, path=None, defaults=None):
+    def __init__(self, path=None, defaults=None, models_dir=None, backend='auto'):
         self.path = Path(path) if path is not None else None
         self.lock = threading.Lock()
         self._warm_lock = threading.Lock()
         self._pull_lock = threading.Lock()
         self._pull_progress = {}
         self._last_warm = 0.0
+        self.bundled = BundledCleanupRuntime(models_dir=models_dir, backend=backend)
         self._config = self._load(defaults or {})
+
+    def close(self):
+        """Release any managed bundled cleanup worker cleanly."""
+        self.bundled.close()
 
     def _default_config(self):
         return {
@@ -1054,7 +1106,7 @@ class PostProcessor:
         if provider not in PROVIDERS:
             raise ValueError('Unsupported post-processing provider')
         raw_url = incoming.get('base_url', existing['base_url'] if provider == existing['provider'] else DEFAULT_URLS[provider])
-        if provider == 'rules':
+        if provider in ('rules', 'bundled'):
             base_url = ''
         else:
             if not raw_url:
@@ -1064,6 +1116,8 @@ class PostProcessor:
         if not isinstance(model, str) or len(model.strip()) > 256:
             raise ValueError('Invalid model name')
         model = model.strip()
+        if provider == 'bundled' and not model:
+            model = 'hex-cleanup-qwen'
         style = incoming.get('style', existing['style'])
         if style not in STYLES:
             raise ValueError('Unsupported cleanup style')
@@ -1218,7 +1272,11 @@ class PostProcessor:
             cfg = dict(self._config)
         ollama_url = cfg['base_url'] if cfg['provider'] == 'ollama' and cfg['base_url'] else DEFAULT_URLS['ollama']
         detected = detect_ollama_models(ollama_url) if detect_ollama else []
-        ai_configured = cfg['provider'] != 'rules' and bool(cfg['model']) and bool(cfg['base_url'])
+        if cfg['provider'] == 'bundled':
+            ai_configured = bool(cfg['model']) and self.bundled.is_ready_to_run(cfg['model'])
+        else:
+            ai_configured = cfg['provider'] != 'rules' and bool(cfg['model']) and bool(cfg['base_url'])
+        bundled_items = self.bundled.catalog(active_model=cfg['model'], active_provider=cfg['provider'])
         return {
             'provider': cfg['provider'],
             'base_url': cfg['base_url'],
@@ -1230,6 +1288,8 @@ class PostProcessor:
             'system_prompt': cfg.get('system_prompt', ''),
             'default_system_prompt': default_system_prompt(cfg['style']),
             'ai_configured': ai_configured,
+            'bundled_available': self.bundled.binary() is not None,
+            'bundled_models': bundled_items,
             'detected_ollama_models': detected,
             'catalog': self.ollama_catalog(detected),
         }
@@ -1260,9 +1320,12 @@ class PostProcessor:
         return self.public_config(detect_ollama=False)
 
     def warm_in_background(self):
-        """Keep a local Ollama cleanup model hot in VRAM without triggering runner reloads."""
+        """Keep a local cleanup model (bundled or Ollama) hot in VRAM without runner reloads."""
         with self.lock:
             cfg = dict(self._config)
+        if cfg['provider'] == 'bundled' and cfg['model']:
+            self.bundled.warm_in_background(cfg['model'])
+            return
         if cfg['provider'] != 'ollama' or not cfg['model'] or not cfg['base_url']:
             return
         with self._warm_lock:
@@ -1299,6 +1362,14 @@ class PostProcessor:
 
     def _invoke_llm(self, cfg, system_prompt, user_prompt, max_tokens):
         provider = cfg['provider']
+        if provider == 'bundled':
+            return self.bundled.chat(
+                cfg['model'],
+                system_prompt,
+                user_prompt,
+                max_tokens,
+                timeout_s=cfg['timeout_s'],
+            )
         if provider == 'ollama':
             return _call_ollama(
                 cfg['base_url'],
@@ -1350,7 +1421,7 @@ class PostProcessor:
         ctx_before = (before or '')[-160:] if isinstance(before, str) else ''
         ctx_after = (after or '')[:160] if isinstance(after, str) else ''
         has_context = bool(ctx_before.strip() or ctx_after.strip())
-        if provider == 'rules' or not cfg['model'] or not cfg['base_url']:
+        if provider == 'rules' or not cfg['model'] or (provider != 'bundled' and not cfg['base_url']):
             cleaned = rule_clean(raw_text)
             if has_context:
                 cleaned = fit_to_context(cleaned, ctx_before, ctx_after)

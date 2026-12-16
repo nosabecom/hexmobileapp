@@ -349,7 +349,14 @@ def main():
     parser.add_argument('--llm-model', default=os.environ.get('HEX_LLM_MODEL'))
     parser.add_argument('--llm-api-key-file', type=Path, default=None)
     parser.add_argument('--llm-timeout', type=float, default=None)
+    parser.add_argument('--bundled-cleanup', action='store_true',
+                        help='Use the bundled local hex-cleanup-qwen GGUF runtime (no Ollama required).')
     args = parser.parse_args()
+    if args.bundled_cleanup:
+        if not args.llm_provider:
+            args.llm_provider = 'bundled'
+        if not args.llm_model:
+            args.llm_model = 'hex-cleanup-qwen'
     if not args.token_file.exists():
         fd = os.open(args.token_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         with os.fdopen(fd, 'w') as file:
@@ -369,6 +376,8 @@ def main():
             'api_key': llm_api_key,
             'timeout_s': args.llm_timeout,
         },
+        models_dir=args.models_dir,
+        backend=args.backend,
     )
     from model_store import ModelStore
     store = ModelStore(args.models_dir, args.backend)
@@ -387,6 +396,7 @@ def main():
     except KeyboardInterrupt:
         pass
     finally:
+        postprocessor.close()
         server.server_close()
 
 

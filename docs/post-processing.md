@@ -50,7 +50,23 @@ Supported env vars: `HEX_LLM_PROVIDER`, `HEX_LLM_URL`, `HEX_LLM_MODEL`, `HEX_LLM
 - **Natural** (default): Wispr-style cleanup — resolves false starts and self-corrections, fixes misheard words using your vocabulary, cleans formatting/lists/numbers, and keeps your natural voice.
 - **Polished**: Also smooths awkward spoken grammar into crisp prose without adding facts.
 
-## Custom fine-tuned model (`hex-cleanup`, fastest & most accurate)
+## Unified single-server mode (`provider: "bundled"`, recommended — no Ollama needed)
+
+You can run **Cohere Transcribe + our fine-tuned `hex-cleanup-qwen` model** inside one self-contained `hex_server.py` lifecycle with zero Ollama setup on any Windows or Linux GPU machine:
+
+- **Windows (PowerShell):**
+  ```powershell
+  .\scripts\setup-unified-server.ps1 -AsrModel cohere_transcribe_2 -CleanupModel hex-cleanup-qwen
+  .\scripts\start-server.ps1
+  ```
+- **Linux:**
+  ```bash
+  ./scripts/setup-unified-server.sh cohere_transcribe_2 hex-cleanup-qwen
+  ```
+
+`hex_server.py` automatically starts, warms, and cleanly shuts down a private loopback Vulkan/CUDA `llama-server` worker backed by `server/models/cleanup/qwen3-1.7b-v2/Qwen3-1.7B.Q4_K_M.gguf` (from Hugging Face `Nosabecom/hex-cleanup-v2-gguf`), sharing the exact same compact wire format (`<style>`, `<vocab>`, `<instruction>`, `<before>`/`<after>`, `<transcript>`). See [`training/README.md`](../training/README.md) and [`training/NEXT_FINETUNE.md`](../training/NEXT_FINETUNE.md).
+
+## Custom fine-tuned model in Ollama (`hex-cleanup`, alternative)
 
 You can fine-tune a dedicated tiny Qwen model (`Qwen3-1.7B` or `Qwen3-0.6B`) on Google Colab with Unsloth + LoRA, quantize it to GGUF, and load it into Ollama as `hex-cleanup`:
 

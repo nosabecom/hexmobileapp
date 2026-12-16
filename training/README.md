@@ -15,6 +15,7 @@ Fine-tune a tiny, ultra-fast Qwen model (**`Qwen3-1.7B`** recommended, or **`Qwe
 - `generate_dataset.py` — Zero-dependency synthetic dataset generator (supports Gemini, OpenRouter, OpenAI, Groq, Anthropic, or local endpoints; automatically resumes and prevents benchmark leakage)
 - `hex_cleanup_colab.ipynb` — Turnkey Google Colab notebook (Unsloth LoRA + `train_on_responses_only` + before/after benchmark + GGUF & Ollama `Modelfile` export)
 - `eval_cleanup.py` — Local head-to-head benchmark comparing `hex-cleanup` against stock Ollama/API models on accuracy and latency
+- `NEXT_FINETUNE.md` — Wishlist and lessons learned for any future v3 fine-tune (including spoken `"quote unquote"` → `"..."`, remaining v2 edge cases, and Colab/HF tips)
 
 ## Quickstart (3 steps)
 

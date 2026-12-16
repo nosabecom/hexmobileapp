@@ -186,6 +186,7 @@ public class CleanupActivity extends SettingsScreen {
   private void refreshProviderFields() {
     String label =
         switch (selectedProvider) {
+          case "bundled" -> "Bundled in Hex server (no Ollama)";
           case "ollama" -> "Ollama (local on Godseye)";
           case "openai" -> "OpenAI-compatible API / llama-server";
           case "anthropic" -> "Anthropic API";
@@ -193,17 +194,21 @@ public class CleanupActivity extends SettingsScreen {
         };
     providerButton.setText("Provider: " + label);
     boolean usesLlm = !"rules".equals(selectedProvider);
+    boolean isBundled = "bundled".equals(selectedProvider);
     int visibility = usesLlm ? View.VISIBLE : View.GONE;
-    urlField.setVisibility(visibility);
+    urlField.setVisibility(usesLlm && !isBundled ? View.VISIBLE : View.GONE);
     modelField.setVisibility(visibility);
-    apiKeyField.setVisibility(usesLlm && !"ollama".equals(selectedProvider) ? View.VISIBLE : View.GONE);
+    apiKeyField.setVisibility(
+        usesLlm && !isBundled && !"ollama".equals(selectedProvider) ? View.VISIBLE : View.GONE);
     notesField.setVisibility(visibility);
     apiKeyField.setHint(
         hasSavedApiKey
             ? "API key saved on server (leave blank to keep)"
             : "API key (optional for local models)");
     clearKeyButton.setVisibility(
-        usesLlm && hasSavedApiKey && !"ollama".equals(selectedProvider) ? View.VISIBLE : View.GONE);
+        usesLlm && hasSavedApiKey && !isBundled && !"ollama".equals(selectedProvider)
+            ? View.VISIBLE
+            : View.GONE);
   }
 
   private void chooseStyle() {
@@ -234,6 +239,7 @@ public class CleanupActivity extends SettingsScreen {
 
   private void chooseProvider() {
     String[] labels = {
+      "Bundled in Hex server (no Ollama, recommended)",
       "Ollama (local on Godseye)",
       "llama-server (local GGUF on Godseye)",
       "LM Studio (local on Godseye)",
@@ -250,18 +256,19 @@ public class CleanupActivity extends SettingsScreen {
             labels,
             (dialog, which) -> {
               switch (which) {
-                case 0 -> applyPreset("ollama", "http://127.0.0.1:11434",
-                    detectedOllamaModels.isEmpty() ? "qwen2.5:3b" : detectedOllamaModels.get(0));
-                case 1 -> applyPreset("openai", "http://127.0.0.1:8080/v1", "local-model");
-                case 2 -> applyPreset("openai", "http://127.0.0.1:1234/v1", "local-model");
-                case 3 -> applyPreset("openai", "https://api.groq.com/openai/v1", "llama-3.3-70b-versatile");
-                case 4 -> applyPreset("openai", "https://api.openai.com/v1", "gpt-4.1-nano");
-                case 5 -> applyPreset("openai", "https://openrouter.ai/api/v1", "openai/gpt-4.1-nano");
-                case 6 -> applyPreset(
+                case 0 -> applyPreset("bundled", "", "hex-cleanup-qwen");
+                case 1 -> applyPreset("ollama", "http://127.0.0.1:11434",
+                    detectedOllamaModels.isEmpty() ? "hex-cleanup-qwen:latest" : detectedOllamaModels.get(0));
+                case 2 -> applyPreset("openai", "http://127.0.0.1:8080/v1", "local-model");
+                case 3 -> applyPreset("openai", "http://127.0.0.1:1234/v1", "local-model");
+                case 4 -> applyPreset("openai", "https://api.groq.com/openai/v1", "llama-3.3-70b-versatile");
+                case 5 -> applyPreset("openai", "https://api.openai.com/v1", "gpt-4.1-nano");
+                case 6 -> applyPreset("openai", "https://openrouter.ai/api/v1", "openai/gpt-4.1-nano");
+                case 7 -> applyPreset(
                     "openai",
                     "https://generativelanguage.googleapis.com/v1beta/openai",
                     "gemini-2.5-flash-lite");
-                case 7 -> applyPreset("anthropic", "https://api.anthropic.com", "claude-haiku-4-5");
+                case 8 -> applyPreset("anthropic", "https://api.anthropic.com", "claude-haiku-4-5");
                 default -> applyPreset("rules", "", "");
               }
             })

@@ -169,6 +169,14 @@ class PromptAndGuardrailTests(unittest.TestCase):
             ),
             'Meet on Wednesday.',
         )
+        # Spelled-out number/currency/percentage compression must not trip the deletion guardrail.
+        self.assertEqual(
+            sanitize_llm_output(
+                'It costs $24.99 plus 10% tax.',
+                'it costs twenty four dollars and ninety nine cents plus ten percent tax',
+            ),
+            'It costs $24.99 plus 10% tax.',
+        )
 
     def test_build_messages_and_fit_to_context_for_cursor_insertion(self):
         system, user = build_messages(
@@ -291,6 +299,31 @@ class PromptAndGuardrailTests(unittest.TestCase):
         self.assertEqual(catalog[0]['id'], 'hex-cleanup:latest')
         self.assertEqual(catalog[0]['size'], 'Custom Fine-Tune')
         self.assertTrue(catalog[0]['installed'])
+
+    def test_bundled_provider_config_and_clean(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pp = PostProcessor(Path(tmp) / '.postprocess.json', models_dir=Path(tmp) / 'models')
+            saved = pp.update({'provider': 'bundled', 'model': ''})
+            self.assertEqual(saved['provider'], 'bundled')
+            self.assertEqual(saved['model'], 'hex-cleanup-qwen')
+            self.assertEqual(saved['base_url'], '')
+            self.assertIn('bundled_models', saved)
+            self.assertEqual(saved['bundled_models'][0]['id'], 'hex-cleanup-qwen')
+
+            calls = []
+            def fake_chat(model_id, system_prompt, user_prompt, max_tokens, timeout_s=12.0):
+                calls.append((model_id, system_prompt, user_prompt))
+                return 'It costs $24.99 plus 10% tax.'
+
+            pp.bundled.chat = fake_chat
+            res = pp.clean('it costs twenty four dollars and ninety nine cents plus ten percent tax')
+            self.assertTrue(res['postprocessed'])
+            self.assertEqual(res['backend'], 'bundled')
+            self.assertEqual(res['text'], 'It costs $24.99 plus 10% tax.')
+            self.assertIsNone(res['error'])
+            self.assertEqual(calls[0][0], 'hex-cleanup-qwen')
+            self.assertEqual(calls[0][1], FINETUNED_SYSTEM_PROMPT)
+            pp.close()
 
     def test_validate_url_enforces_https_or_loopback(self):
         self.assertEqual(validate_url('https://api.groq.com/openai/v1/'), 'https://api.groq.com/openai/v1')
