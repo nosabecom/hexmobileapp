@@ -30,7 +30,21 @@ Add ~150 training examples in `training/curate_dataset.py` (mostly multi-word ph
   - True vocal tone / sarcasm / emotion (e.g., *"Oh, great job."* said sarcastically vs. sincerely) is lost once ASR turns audio into plain text.
   - **Future architecture if we ever want true vocal tone:** either feed a lightweight `<tone>excited|sarcastic|casual|formal</tone>` hint from a tiny audio-prosody classifier, or experiment with an **audio-native** edge model (like **Gemma 4 E2B**'s native audio encoder!) that hears the waveform directly.
 
-### B. Fix the Remaining 4 v2 Edge-Case Misses
+### C. ASR Pause-Induced False Sentence Splits (Fragment Repair)
+When the speaker pauses briefly mid-thought (especially right after a conjunction, subordinator, preposition, or incomplete verb phrase like `that`, `if`, `because`, `to`, `for`, `with`, `until`, `when`), ASR often inserts a bogus period + capital letter, splitting one sentence into a broken fragment:
+- **Subordinator / connector fragments:**
+  - `So I decided that. Instead of just waiting for a better model to come along, we should fine-tune our own.` → `So I decided that instead of just waiting for a better model to come along, we should fine-tune our own.`
+  - `I think that. Because the server was already running, it didn't reload.` → `I think that because the server was already running, it didn't reload.`
+  - `We need to make sure. That the token is saved safely.` → `We need to make sure that the token is saved safely.`
+  - `I wanted to ask if. You're still free tonight.` → `I wanted to ask if you're still free tonight.`
+  - `It worked until. We restarted the container.` → `It worked until we restarted the container.`
+  - `He told me to. Check the logs before pushing.` → `He told me to check the logs before pushing.`
+- **Hard negatives (do NOT merge genuinely complete sentences):**
+  - `I finished the build. Instead of shipping tonight, let's test tomorrow.` → Keep as two sentences.
+
+Add ~150 programmatic training pairs in `training/curate_dataset.py` (take real clean multi-clause sentences and inject fake `. <Capital>` breaks right after `that`, `if`, `because`, `to`, `for`, `with`, `until`, `when`, `whether`, `about`, `into`, `from`, `instead of`, etc.) + 6–8 benchmark cases in `training/eval_benchmark.jsonl` (including complete-sentence negatives).
+
+### D. Fix the Remaining 4 v2 Edge-Case Misses
 Observed live on Godseye's RTX 4060 (`hex-cleanup-qwen:latest`, `Q4_K_M`, 70/75 raw / 71/75 after fixing the number-compression guardrail):
 
 1. **Literal homophone negative traps (`vocab-08`):**
