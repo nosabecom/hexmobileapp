@@ -34,8 +34,12 @@ Write-Host "=== 2. Ensuring bundled Vulkan llama-server binary ==="
 $LlamaExe = Join-Path $NativeDir "llama-server.exe"
 if (-not (Test-Path -LiteralPath $LlamaExe)) {
     New-Item -ItemType Directory -Force -Path $NativeDir | Out-Null
-    $release = Invoke-RestMethod -Uri "https://api.github.com/repos/ggml-org/llama.cpp/releases/latest" -Headers @{ "User-Agent" = "hex-mobile-setup" }
-    $asset = $release.assets | Where-Object { $_.name -match "bin-win-vulkan-x64\.zip$" } | Select-Object -First 1
+    $releases = Invoke-RestMethod -Uri "https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=15" -Headers @{ "User-Agent" = "hex-mobile-setup" }
+    $asset = $null
+    foreach ($rel in $releases) {
+        $match = $rel.assets | Where-Object { $_.name -match "bin-win-vulkan-x64\.zip$" } | Select-Object -First 1
+        if ($match) { $asset = $match; break }
+    }
     if (-not $asset) { throw "Could not find win-vulkan-x64 release asset in ggml-org/llama.cpp" }
     $zipPath = Join-Path $NativeDir $asset.name
     Write-Host "Downloading $($asset.name) ($([math]::Round($asset.size / 1MB, 1)) MB)..."

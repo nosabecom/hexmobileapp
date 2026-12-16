@@ -16,12 +16,13 @@ if [[ ! -x "${NATIVE_DIR}/llama-server" ]] && ! command -v llama-server >/dev/nu
   mkdir -p "${NATIVE_DIR}"
   URL="$(python3 - <<'PY'
 import json, urllib.request
-req = urllib.request.Request("https://api.github.com/repos/ggml-org/llama.cpp/releases/latest", headers={"User-Agent": "hex-mobile-setup"})
-data = json.loads(urllib.request.urlopen(req, timeout=30).read())
-for a in data.get("assets", []):
-    if a["name"].endswith("bin-ubuntu-vulkan-x64.tar.gz") or a["name"].endswith("bin-ubuntu-x64.tar.gz"):
-        print(a["browser_download_url"])
-        break
+req = urllib.request.Request("https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=15", headers={"User-Agent": "hex-mobile-setup"})
+releases = json.loads(urllib.request.urlopen(req, timeout=30).read())
+for rel in releases:
+    for a in rel.get("assets", []):
+        if a["name"].endswith("bin-ubuntu-vulkan-x64.tar.gz") or a["name"].endswith("bin-ubuntu-x64.tar.gz"):
+            print(a["browser_download_url"])
+            raise SystemExit(0)
 PY
 )"
   if [[ -z "${URL}" ]]; then

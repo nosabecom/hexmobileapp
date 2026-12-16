@@ -91,8 +91,8 @@ class BundledCleanupRuntime:
     """Owns one private local llama-server worker for fine-tuned Hex cleanup GGUFs."""
 
     def __init__(self, models_dir: Path | str | None = None, backend: str = 'auto', server_root: Path | None = None):
-        self.server_root = Path(server_root) if server_root is not None else Path(__file__).resolve().parent
-        self.models_dir = Path(models_dir) if models_dir is not None else (self.server_root / 'models')
+        self.server_root = (Path(server_root) if server_root is not None else Path(__file__).resolve().parent).resolve()
+        self.models_dir = (Path(models_dir) if models_dir is not None else (self.server_root / 'models')).resolve()
         self.cleanup_dir = self.models_dir / 'cleanup'
         self.backend = backend
         self._lock = threading.RLock()
@@ -243,7 +243,7 @@ class BundledCleanupRuntime:
                 raise RuntimeError(
                     'Bundled llama-server binary not found. Run scripts/setup-unified-server to install it.'
                 )
-            gguf = self.model_path(entry)
+            gguf = self.model_path(entry).resolve()
             if not self.is_installed(entry['id']):
                 raise RuntimeError(f'Bundled cleanup model not installed: {gguf}')
             self.close()
@@ -342,12 +342,13 @@ class BundledCleanupRuntime:
                     if not isinstance(content, str):
                         raise ValueError('Bundled cleanup returned no message content')
                     return content
-                except (http.client.RemoteDisconnected, http.client.BadStatusLine, ConnectionResetError, BrokenPipeError):
+                except (http.client.HTTPException, ConnectionError):
                     if self._conn is not None:
                         self._conn.close()
                         self._conn = None
                     if attempt == 1:
                         raise
+                    port = self.ensure_started(entry['id'], timeout_s=max(timeout_s, 35.0))
                 except Exception:
                     if self._conn is not None:
                         self._conn.close()
