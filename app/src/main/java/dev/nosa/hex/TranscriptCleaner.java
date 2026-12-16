@@ -15,6 +15,24 @@ final class TranscriptCleaner {
           "ha", "he", "blah", "tsk", "night", "more", "much", "far", "long", "way",
           "on", "up", "out", "in", "all", "ever", "never", "do", "can", "will");
 
+  private static final Set<String> MID_SENTENCE_LOWER_STARTERS =
+      Set.of(
+          "a", "about", "actually", "after", "all", "already", "also", "although", "an", "and",
+          "any", "anyway", "are", "around", "as", "at", "basically", "be", "because", "been",
+          "before", "between", "both", "but", "by", "can", "could", "did", "do", "does", "during",
+          "each", "either", "even", "every", "for", "from", "had", "has", "have", "he", "he's",
+          "her", "here", "his", "honestly", "how", "if", "in", "into", "is", "it", "it's", "its",
+          "just", "like", "many", "maybe", "might", "more", "most", "much", "must", "my", "neither",
+          "no", "not", "now", "of", "on", "only", "or", "our", "out", "over", "probably", "really",
+          "she", "she's", "should", "since", "so", "some", "still", "than", "that", "that's", "the",
+          "their", "them", "then", "there", "there's", "these", "they", "they're", "this", "those",
+          "though", "through", "to", "under", "unless", "until", "up", "very", "was", "we", "we're",
+          "well", "were", "what", "when", "where", "whether", "which", "while", "who", "why", "will",
+          "with", "without", "would", "yes", "yet", "you", "you're", "your");
+
+  private static final Pattern MID_SENTENCE_STARTER =
+      Pattern.compile("^(\\s*)([A-Z][a-z']+)(?=\\s|[,.;:!?)]|$)");
+
   private static final Pattern PREFIX =
       Pattern.compile("^((?:insert|literal)\\s*,?\\s+)(.*)$", Pattern.CASE_INSENSITIVE | Pattern.DOTALL);
   private static final Pattern LEADING_DISCOURSE =
@@ -142,8 +160,21 @@ final class TranscriptCleaner {
 
     if (beforeEndsSentence) {
       cleaned = capitalizeFirstLetter(cleaned);
+    } else if (":\"'“‘([{".indexOf(beforeTrimmed.charAt(beforeTrimmed.length() - 1)) < 0) {
+      cleaned = lowercaseMidSentenceStarter(cleaned);
     }
     return cleaned;
+  }
+
+  private static String lowercaseMidSentenceStarter(String text) {
+    Matcher m = MID_SENTENCE_STARTER.matcher(text);
+    if (!m.find()) return text;
+    String word = m.group(2);
+    if (!MID_SENTENCE_LOWER_STARTERS.contains(word.toLowerCase(Locale.ROOT))) return text;
+    return m.group(1)
+        + Character.toLowerCase(word.charAt(0))
+        + word.substring(1)
+        + text.substring(m.end());
   }
 
   /** Add clean leading/trailing spaces when splicing into existing text without breaking punctuation. */

@@ -21,3 +21,6 @@ server/models/
 server/native/
 *.part
 node_modules/
+training/data/
+training/results/
+*.gguf

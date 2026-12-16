@@ -72,6 +72,22 @@ public class TranscriptCleanerTest {
     assertEquals(
         "Around 3:30 works.",
         TranscriptCleaner.fitToContext("around 3:30 works.", "Let's meet tomorrow. ", ""));
+    assertEquals(
+        "with the orange stripes",
+        TranscriptCleaner.fitToContext(
+            "With the orange stripes.", "The cat ", "jumped over the fence."));
+    assertEquals(
+        "the new model",
+        TranscriptCleaner.fitToContext("The new model.", "I want to test ", "on my phone."));
+    assertEquals(
+        "Nosa and Marcus",
+        TranscriptCleaner.fitToContext("Nosa and Marcus.", "Can you ask ", "to review the PR?"));
+    assertEquals(
+        "API and JSON",
+        TranscriptCleaner.fitToContext("API and JSON.", "Check the ", "settings."));
+    assertEquals(
+        "I",
+        TranscriptCleaner.fitToContext("I.", "I think ", "already fixed that."));
   }
 
   @Test

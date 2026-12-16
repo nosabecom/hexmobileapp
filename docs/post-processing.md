@@ -50,9 +50,19 @@ Supported env vars: `HEX_LLM_PROVIDER`, `HEX_LLM_URL`, `HEX_LLM_MODEL`, `HEX_LLM
 - **Natural** (default): Wispr-style cleanup — resolves false starts and self-corrections, fixes misheard words using your vocabulary, cleans formatting/lists/numbers, and keeps your natural voice.
 - **Polished**: Also smooths awkward spoken grammar into crisp prose without adding facts.
 
+## Custom fine-tuned model (`hex-cleanup`, fastest & most accurate)
+
+You can fine-tune a dedicated tiny Qwen model (`Qwen3-1.7B` or `Qwen3-0.6B`) on Google Colab with Unsloth + LoRA, quantize it to GGUF, and load it into Ollama as `hex-cleanup`:
+
+```powershell
+ollama create hex-cleanup -f Modelfile
+```
+
+Any Ollama model whose name starts with `hex-cleanup` automatically appears at the top of **Hex Mobile → Transcript cleanup** and switches `server/postprocess.py` to the compact fine-tuned prompt format (`<style>`, `<vocab>` with phonetic aliases, `<instruction>`, `<before>`/`<after>`, `<transcript>`). See [`training/README.md`](../training/README.md) and [`training/hex_cleanup_colab.ipynb`](../training/hex_cleanup_colab.ipynb).
+
 ## Privacy & safety guardrails
 
-- **Field contents are never sent** to Godseye or any cleanup provider — only the dictated transcript and relevant vocabulary terms from your synced NewEra snapshot.
+- **Bounded cursor context only (opt-out available)**: When **Match surrounding sentence** is enabled, up to 120 characters before and after your cursor are sent alongside the dictated transcript and relevant synced NewEra vocabulary terms so mid-sentence insertions match casing and punctuation. Password fields are never read, and turning **Match surrounding sentence** off stops sending surrounding text completely.
 - **Offline phone recognition stays offline**: When **On this phone · offline** is enabled, Hex only runs the local on-phone rule cleaner and never makes network requests.
 - **Anti-assistant guardrails**: The raw transcript is isolated inside `<transcript>` tags with explicit non-assistant instructions, output length guardrails, and empty-output protection so questions you dictate are cleaned, never answered.
 - **API keys stay private**: Server post-processing settings are stored in `.postprocess.json` (`0600` on POSIX), API keys are never echoed back by `GET /postprocess`, plain HTTP is restricted to loopback hosts only, and HTTP redirects are disabled.

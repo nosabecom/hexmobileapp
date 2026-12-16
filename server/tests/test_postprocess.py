@@ -13,9 +13,11 @@ from customizations import CustomizationStore
 from hex_server import make_server
 from postprocess import (
     DEFAULT_OLLAMA_NUM_CTX,
+    FINETUNED_SYSTEM_PROMPT,
     PostProcessor,
     build_messages,
     fit_to_context,
+    is_finetuned_model,
     rule_clean,
     sanitize_llm_output,
     select_vocabulary,
@@ -214,6 +216,81 @@ class PromptAndGuardrailTests(unittest.TestCase):
             fit_to_context('around 3:30 works.', "Let's meet tomorrow. ", ''),
             'Around 3:30 works.',
         )
+        # Mid-sentence common starter lowercases cleanly without touching proper nouns, "I", or acronyms.
+        self.assertEqual(
+            fit_to_context('With the orange stripes.', 'The cat ', 'jumped over the fence.'),
+            'with the orange stripes',
+        )
+        self.assertEqual(
+            fit_to_context('The new model.', 'I want to test ', 'on my phone.'),
+            'the new model',
+        )
+        self.assertEqual(
+            fit_to_context('Nosa and Marcus.', 'Can you ask ', 'to review the PR?'),
+            'Nosa and Marcus',
+        )
+        self.assertEqual(
+            fit_to_context('API and JSON.', 'Check the ', 'settings.'),
+            'API and JSON',
+        )
+        self.assertEqual(
+            fit_to_context('I.', 'I think ', 'already fixed that.'),
+            'I',
+        )
+
+    def test_finetuned_model_format_and_catalog_promotion(self):
+        self.assertTrue(is_finetuned_model('hex-cleanup'))
+        self.assertTrue(is_finetuned_model('hex-cleanup:latest'))
+        self.assertTrue(is_finetuned_model('hex-cleanup-1.7b:q4_k_m'))
+        self.assertFalse(is_finetuned_model('qwen2.5:3b'))
+
+        vocab = [
+            {'term': 'Qwen', 'sounds_like': ['coin', 'quen']},
+            {'term': 'Google Colab', 'sounds_like': ['cool app']},
+            {'term': 'UnrelatedTerm', 'sounds_like': []},
+        ]
+        sys_prompt, user_prompt = build_messages(
+            'So, um, test the coin model on cool app.',
+            style='natural',
+            vocabulary=vocab,
+            custom_instructions='No trailing period.',
+            before='I think ',
+            after=' tonight.',
+            model='hex-cleanup:latest',
+        )
+        self.assertEqual(sys_prompt, FINETUNED_SYSTEM_PROMPT)
+        self.assertIn('<style>natural</style>', user_prompt)
+        self.assertIn('Qwen (coin, quen)', user_prompt)
+        self.assertIn('Google Colab (cool app)', user_prompt)
+        self.assertNotIn('UnrelatedTerm', user_prompt)
+        self.assertIn('<instruction>No trailing period.</instruction>', user_prompt)
+        self.assertIn('<before>I think </before>', user_prompt)
+        self.assertIn('<after> tonight.</after>', user_prompt)
+        self.assertIn('<transcript>So, um, test the coin model on cool app.</transcript>', user_prompt)
+
+        # Ensure training/schema.py produces the exact same prompt string.
+        sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'training'))
+        import schema
+        schema_user = schema.build_finetuned_user_prompt(
+            'So, um, test the coin model on cool app.',
+            style='natural',
+            vocabulary=[
+                {'term': 'Qwen', 'sounds_like': ['coin', 'quen']},
+                {'term': 'Google Colab', 'sounds_like': ['cool app']},
+            ],
+            instruction='No trailing period.',
+            before='I think ',
+            after=' tonight.',
+        )
+        self.assertEqual(schema.FINETUNED_SYSTEM_PROMPT, FINETUNED_SYSTEM_PROMPT)
+        self.assertEqual(schema_user, user_prompt)
+
+        # Detected hex-cleanup model is promoted to the top of ollama_catalog().
+        pp = PostProcessor()
+        catalog = pp.ollama_catalog(detected=['qwen2.5:3b', 'hex-cleanup:latest'])
+        self.assertEqual(catalog[0]['id'], 'hex-cleanup:latest')
+        self.assertEqual(catalog[0]['size'], 'Custom Fine-Tune')
+        self.assertTrue(catalog[0]['installed'])
 
     def test_validate_url_enforces_https_or_loopback(self):
         self.assertEqual(validate_url('https://api.groq.com/openai/v1/'), 'https://api.groq.com/openai/v1')
