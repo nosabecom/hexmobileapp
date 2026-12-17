@@ -332,6 +332,14 @@ class BundledCleanupRuntime:
                     if resp.will_close or resp.status >= 400:
                         self._conn.close()
                         self._conn = None
+                    if resp.status >= 500:
+                        if attempt == 0:
+                            logging.warning('Bundled cleanup returned HTTP %s; respawning worker', resp.status)
+                            self.close()
+                            port = self.ensure_started(entry['id'], timeout_s=max(timeout_s, 35.0))
+                            continue
+                        self.close()
+                        raise RuntimeError(f'Bundled cleanup returned HTTP {resp.status}')
                     if resp.status >= 400:
                         raise RuntimeError(f'Bundled cleanup returned HTTP {resp.status}')
                     data = json.loads(raw.decode('utf-8'))
@@ -342,12 +350,16 @@ class BundledCleanupRuntime:
                     if not isinstance(content, str):
                         raise ValueError('Bundled cleanup returned no message content')
                     return content
-                except (http.client.HTTPException, ConnectionError):
+                except (http.client.HTTPException, ConnectionError, TimeoutError, OSError) as err:
                     if self._conn is not None:
                         self._conn.close()
                         self._conn = None
+                    needs_restart = isinstance(err, TimeoutError) or not self._is_alive()
+                    if needs_restart:
+                        self.close()
                     if attempt == 1:
                         raise
+                    logging.warning('Bundled cleanup request failed (%s); retrying on worker', err)
                     port = self.ensure_started(entry['id'], timeout_s=max(timeout_s, 35.0))
                 except Exception:
                     if self._conn is not None:

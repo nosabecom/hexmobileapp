@@ -3,6 +3,7 @@ import array
 import hashlib
 import io
 import json
+import logging
 from pathlib import Path
 import threading
 import time
@@ -118,9 +119,15 @@ class ModelStore:
             model = self.definition(model_id)
             if self.loaded == model_id and self.session is not None:
                 if time.monotonic() - self.last_compute > 60:
-                    self.session.run(array.array('f', [0.0]) * 16000, **self._run_kwargs(model))
-                    self.last_compute = time.monotonic()
-                return False
+                    try:
+                        self.session.run(array.array('f', [0.0]) * 16000, **self._run_kwargs(model))
+                        self.last_compute = time.monotonic()
+                        return False
+                    except Exception:
+                        logging.warning('Idle warmup failed for %s; reloading session', model_id, exc_info=True)
+                        self.close()
+                else:
+                    return False
             if not self.installed(model):
                 raise ValueError('Download this model first')
             import transcribe_cpp
@@ -142,28 +149,56 @@ class ModelStore:
 
     def close(self):
         with self.compute:
-            if self.session is not None:
-                self.session.close(); self.session = None
-            if self.engine is not None:
-                self.engine.close(); self.engine = None
+            session, engine = self.session, self.engine
+            self.session = None
+            self.engine = None
             self.loaded = None
+            if session is not None:
+                try:
+                    session.close()
+                except Exception:
+                    logging.warning('Failed to close transcription session cleanly', exc_info=True)
+            if engine is not None:
+                try:
+                    engine.close()
+                except Exception:
+                    logging.warning('Failed to close transcription engine cleanly', exc_info=True)
+
+    def _run_audio(self, model, floats, kwargs):
+        if model.get('long_form'):
+            return self.session.run(floats, **kwargs).text.strip()
+        chunks = []
+        # Each batch run replaces the result; no user audio/transcript is used as a prompt.
+        for offset in range(0, len(floats), 30 * 16000):
+            result = self.session.run(floats[offset:offset + 30 * 16000], **kwargs)
+            chunks.append(result.text.strip())
+        return ' '.join(chunks).strip()
 
     def __call__(self, data, model_id, transcript_style=None, language=None):
         with self.compute:
             model = self.definition(model_id)
             kwargs = self._run_kwargs(model, transcript_style=transcript_style, language=language)
-            self.prepare(model_id)
+            reloaded = self.prepare(model_id)
             with wave.open(io.BytesIO(data)) as audio:
                 pcm = array.array('h', audio.readframes(audio.getnframes()))
             floats = array.array('f', (sample / 32768 for sample in pcm))
-            if model.get('long_form'):
-                text = self.session.run(floats, **kwargs).text.strip()
-            else:
-                chunks = []
-                # Each batch run replaces the result; no user audio/transcript is used as a prompt.
-                for offset in range(0, len(floats), 30 * 16000):
-                    result = self.session.run(floats[offset:offset + 30 * 16000], **kwargs)
-                    chunks.append(result.text.strip())
-                text = ' '.join(chunks).strip()
+            try:
+                text = self._run_audio(model, floats, kwargs)
+            except Exception:
+                if reloaded:
+                    self.close()
+                    raise
+                logging.warning(
+                    'Transcription run failed on warm session for %s; reloading and retrying once',
+                    model_id,
+                    exc_info=True,
+                )
+                self.close()
+                try:
+                    self.prepare(model_id)
+                    text = self._run_audio(model, floats, kwargs)
+                except Exception:
+                    self.close()
+                    raise
             self.last_compute = time.monotonic()
             return text

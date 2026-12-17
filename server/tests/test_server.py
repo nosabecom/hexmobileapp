@@ -127,6 +127,81 @@ class PreparationTests(unittest.TestCase):
                 self.assertTrue(store.prepare('parakeet_unified_en'))
                 store.close()
 
+    def test_idle_warmup_failure_reloads_dead_session(self):
+        with tempfile.TemporaryDirectory() as directory:
+            store = ModelStore(directory)
+            engines = []
+            def make_model(*args, **kwargs):
+                engine = MagicMock()
+                engine.session.return_value.run.return_value.text = 'recovered'
+                engines.append(engine)
+                return engine
+            with patch.dict(sys.modules, {'transcribe_cpp': SimpleNamespace(Model=make_model)}), patch.object(store, 'installed', return_value=True):
+                self.assertTrue(store.prepare('cohere_transcribe_2'))
+                # Simulate GPU driver reload invalidating the warm session on >60s idle warmup.
+                engines[0].session.return_value.run.side_effect = RuntimeError('out of memory (status 7)')
+                engines[0].session.return_value.close.side_effect = RuntimeError('device lost')
+                store.last_compute -= 61
+                self.assertTrue(store.prepare('cohere_transcribe_2'))
+                self.assertEqual(len(engines), 2)
+                self.assertEqual(store.loaded, 'cohere_transcribe_2')
+                self.assertEqual(store(wav(1000), 'cohere_transcribe_2'), 'recovered')
+                store.close()
+
+    def test_warm_transcription_failure_reloads_and_retries_once(self):
+        with tempfile.TemporaryDirectory() as directory:
+            store = ModelStore(directory)
+            engines = []
+            def make_model(*args, **kwargs):
+                engine = MagicMock()
+                engine.session.return_value.run.return_value.text = 'retried ok'
+                engines.append(engine)
+                return engine
+            with patch.dict(sys.modules, {'transcribe_cpp': SimpleNamespace(Model=make_model)}), patch.object(store, 'installed', return_value=True):
+                self.assertTrue(store.prepare('cohere_transcribe_2'))
+                engines[0].session.return_value.run.side_effect = RuntimeError('out of memory (status 7)')
+                self.assertEqual(store(wav(1000), 'cohere_transcribe_2'), 'retried ok')
+                self.assertEqual(len(engines), 2)
+                self.assertEqual(store.loaded, 'cohere_transcribe_2')
+
+                # If reload + retry also fails, session must be cleared rather than left wedged.
+                engines[1].session.return_value.run.side_effect = RuntimeError('still dead')
+                with patch.dict(sys.modules, {'transcribe_cpp': SimpleNamespace(Model=lambda *a, **kw: engines[1])}):
+                    with self.assertRaises(RuntimeError):
+                        store(wav(1000), 'cohere_transcribe_2')
+                self.assertIsNone(store.loaded)
+                self.assertIsNone(store.session)
+
+    def test_bundled_cleanup_respawns_on_timeout(self):
+        from cleanup_runtime import BundledCleanupRuntime
+        with tempfile.TemporaryDirectory() as directory:
+            rt = BundledCleanupRuntime(models_dir=directory, backend='vulkan', server_root=Path(directory))
+            started_ports = []
+            def fake_ensure_started(model_id, timeout_s=35.0):
+                port = 61000 + len(started_ports)
+                started_ports.append(port)
+                rt._port = port
+                rt._loaded_id = model_id
+                rt._proc = MagicMock()
+                rt._proc.poll.return_value = None
+                return port
+
+            conn_first = MagicMock()
+            conn_first.request.side_effect = TimeoutError('timed out')
+            conn_second = MagicMock()
+            resp = MagicMock()
+            resp.status = 200
+            resp.will_close = False
+            resp.read.return_value = b'{"choices":[{"message":{"content":"Cleaned text."}}]}'
+            conn_second.getresponse.return_value = resp
+
+            with patch.object(rt, 'ensure_started', side_effect=fake_ensure_started), \
+                 patch('cleanup_runtime.http.client.HTTPConnection', side_effect=[conn_first, conn_second]):
+                result = rt.chat('hex-cleanup-qwen', 'sys', 'raw', max_tokens=64, timeout_s=5.0)
+            self.assertEqual(result, 'Cleaned text.')
+            self.assertEqual(len(started_ports), 2)
+            rt.close()
+
     def test_authenticated_prepare_endpoint_and_readiness(self):
         store = MagicMock(); store.loaded = None; store.prepare.return_value = True
         server = make_server('127.0.0.1', 0, 'test-only', None, 'parakeet_unified_en', store)
