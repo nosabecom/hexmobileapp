@@ -44,7 +44,27 @@ When the speaker pauses briefly mid-thought (especially right after a conjunctio
 
 Add ~150 programmatic training pairs in `training/curate_dataset.py` (take real clean multi-clause sentences and inject fake `. <Capital>` breaks right after `that`, `if`, `because`, `to`, `for`, `with`, `until`, `when`, `whether`, `about`, `into`, `from`, `instead of`, etc.) + 6–8 benchmark cases in `training/eval_benchmark.jsonl` (including complete-sentence negatives).
 
-### D. Fix the Remaining 4 v2 Edge-Case Misses
+### D. Unmarked Parallel Self-Corrections (Restarts Without "Actually / Wait / No")
+When dictating, speakers frequently misspeak a word, pause briefly, and immediately repeat the **exact same clause frame** with the corrected word — **without** saying an explicit retraction cue like `"no"`, `"actually"`, `"wait"`, or `"I mean"`. Because there is no explicit cue word, v2 often keeps both versions instead of replacing the first with the second:
+- **Exact-frame restarts (replace the first clause with the corrected restart):**
+  - `And I will not die. And I will not live.` → `And I will not live.`
+  - `And I will not die, and I will not live.` → `And I will not live.`
+  - `I'm going to call him tomorrow. I'm going to text him tomorrow.` → `I'm going to text him tomorrow.`
+  - `We need to push the build tonight. We need to push the fix tonight.` → `We need to push the fix tonight.`
+  - `Send it to the marketing channel, send it to the engineering channel.` → `Send it to the engineering channel.`
+  - `I won't be able to make Monday. I won't be able to make Tuesday.` → `I won't be able to make Tuesday.`
+- **Mid-sentence unmarked restarts:**
+  - `Can you tell him that we are leaving at four we are leaving at five.` → `Can you tell him that we are leaving at 5.`
+  - `Make sure you put it in the front folder put it in the back folder.` → `Make sure you put it in the back folder.`
+- **Hard negatives (do NOT collapse intentional parallelism, contrasts, or additive lists):**
+  - `We work hard. We play hard.` → Keep both (intentional contrast/rhetoric).
+  - `Check the logs. Check the metrics.` → Keep both (distinct checklist actions, not a mutually exclusive replacement).
+  - `I will not die; I will live.` → Keep both (intentional antithesis, different polarity).
+  - `He didn't just fix the bug. He fixed the whole pipeline.` → Keep both (escalation, not correction).
+
+**Note on guardrails (`server/postprocess.py`):** Remember the word-drop guardrail (`out_content < int(effective_raw * 0.68)` when `CANCEL_CUE_RE` doesn't match)! If an unmarked restart drops ~50% of the raw words (e.g. a 6-word clause repeated and replaced), `sanitize_llm_output` in `server/postprocess.py` would currently reject it as a word-drop unless we also recognize high-overlap repeated-prefix restarts in the guardrail! Pair this v3 training pack (~150 positive pairs + ~60 hard negatives in `training/curate_dataset.py` + 6–8 cases in `training/eval_benchmark.jsonl`) with a repeated-prefix allowance in `sanitize_llm_output`.
+
+### E. Fix the Remaining 4 v2 Edge-Case Misses
 Observed live on Godseye's RTX 4060 (`hex-cleanup-qwen:latest`, `Q4_K_M`, 70/75 raw / 71/75 after fixing the number-compression guardrail):
 
 1. **Literal homophone negative traps (`vocab-08`):**
