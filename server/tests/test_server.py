@@ -200,6 +200,41 @@ class PreparationTests(unittest.TestCase):
                 result = rt.chat('hex-cleanup-qwen', 'sys', 'raw', max_tokens=64, timeout_s=5.0)
             self.assertEqual(result, 'Cleaned text.')
             self.assertEqual(len(started_ports), 2)
+            # Uses Connection: close to avoid cpp-httplib's 5s keep-alive WinError 10053 aborts.
+            _, kwargs = conn_second.request.call_args
+            self.assertEqual(kwargs['headers']['Connection'], 'close')
+            rt.close()
+
+    def test_transcribe_skips_synchronous_idle_warmup_while_prepare_wakes_after_15s(self):
+        with tempfile.TemporaryDirectory() as directory:
+            store = ModelStore(directory)
+            engine = MagicMock()
+            engine.session.return_value.run.return_value.text = 'fast words'
+            with patch.dict(sys.modules, {'transcribe_cpp': SimpleNamespace(Model=lambda *a, **kw: engine)}), patch.object(store, 'installed', return_value=True):
+                self.assertTrue(store.prepare('cohere_transcribe_2'))
+                self.assertEqual(engine.session.return_value.run.call_count, 1)  # initial load warmup
+                # After >15s idle, /transcribe goes straight to real audio without an extra silence pass.
+                store.last_compute -= 90
+                self.assertEqual(store(wav(1000), 'cohere_transcribe_2'), 'fast words')
+                self.assertEqual(engine.session.return_value.run.call_count, 2)
+                # Explicit /prepare after >15s idle does wake the GPU.
+                store.last_compute -= 20
+                self.assertFalse(store.prepare('cohere_transcribe_2'))
+                self.assertEqual(engine.session.return_value.run.call_count, 3)
+                store.close()
+
+    def test_bundled_cleanup_prefers_discrete_vulkan_device(self):
+        from cleanup_runtime import BundledCleanupRuntime
+        with tempfile.TemporaryDirectory() as directory:
+            rt = BundledCleanupRuntime(models_dir=directory, backend='vulkan', server_root=Path(directory))
+            fake_out = (
+                'Available devices:\n'
+                '  Vulkan0: Intel(R) UHD Graphics (8042 MiB, 7384 MiB free)\n'
+                '  Vulkan1: NVIDIA GeForce RTX 4060 Laptop GPU (7956 MiB, 7188 MiB free)\n'
+            )
+            fake_proc = SimpleNamespace(stdout=fake_out, returncode=0)
+            with patch('cleanup_runtime.subprocess.run', return_value=fake_proc):
+                self.assertEqual(rt._preferred_vulkan_device(Path(directory) / 'llama-server.exe'), 'Vulkan1')
             rt.close()
 
     def test_authenticated_prepare_endpoint_and_readiness(self):

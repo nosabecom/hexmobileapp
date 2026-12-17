@@ -113,12 +113,14 @@ class ModelStore:
                 kwargs['transcript_style'] = transcript_style
         return kwargs
 
-    def prepare(self, model_id):
+    IDLE_WARMUP_SECONDS = 15.0
+
+    def prepare(self, model_id, warmup_if_idle=True):
         """Serialize with inference. Retain weights, GPU buffers and a reusable session."""
         with self.compute:
             model = self.definition(model_id)
             if self.loaded == model_id and self.session is not None:
-                if time.monotonic() - self.last_compute > 60:
+                if warmup_if_idle and time.monotonic() - self.last_compute > self.IDLE_WARMUP_SECONDS:
                     try:
                         self.session.run(array.array('f', [0.0]) * 16000, **self._run_kwargs(model))
                         self.last_compute = time.monotonic()
@@ -178,7 +180,7 @@ class ModelStore:
         with self.compute:
             model = self.definition(model_id)
             kwargs = self._run_kwargs(model, transcript_style=transcript_style, language=language)
-            reloaded = self.prepare(model_id)
+            reloaded = self.prepare(model_id, warmup_if_idle=False)
             with wave.open(io.BytesIO(data)) as audio:
                 pcm = array.array('h', audio.readframes(audio.getnframes()))
             floats = array.array('f', (sample / 32768 for sample in pcm))

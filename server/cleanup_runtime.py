@@ -90,6 +90,14 @@ def find_llama_server_binary(server_root: Path | None = None) -> Path | None:
 class BundledCleanupRuntime:
     """Owns one private local llama-server worker for fine-tuned Hex cleanup GGUFs."""
 
+    IDLE_WAKE_SECONDS = 15.0
+    _SHADER_WARMUP_PROMPT = (
+        'uh so basically I was thinking we should probably go ahead and check the server logs '
+        'tomorrow morning because like yesterday when I tried to run the build it kept taking '
+        'forever and um I am not totally sure whether it was the network connection or the '
+        'graphics driver or something else on the laptop so yeah let us check that first'
+    )
+
     def __init__(self, models_dir: Path | str | None = None, backend: str = 'auto', server_root: Path | None = None):
         self.server_root = (Path(server_root) if server_root is not None else Path(__file__).resolve().parent).resolve()
         self.models_dir = (Path(models_dir) if models_dir is not None else (self.server_root / 'models')).resolve()
@@ -100,6 +108,12 @@ class BundledCleanupRuntime:
         self._port: int | None = None
         self._loaded_id: str | None = None
         self._conn: http.client.HTTPConnection | None = None
+        self._last_use: float = 0.0
+        self._shader_warmed: bool = False
+        self._warm_lock = threading.Lock()
+        self._warming: bool = False
+        self._vulkan_device_checked: bool = False
+        self._vulkan_device: str | None = None
         self._download_lock = threading.Lock()
         self._download_progress: dict[str, str | None] = {}
         atexit.register(self.close)
@@ -233,6 +247,44 @@ class BundledCleanupRuntime:
             time.sleep(0.25)
         raise TimeoutError('Bundled llama-server did not become healthy in time')
 
+    def _preferred_vulkan_device(self, binary: Path) -> str | None:
+        if self.backend not in ('auto', 'vulkan'):
+            return None
+        if self._vulkan_device_checked:
+            return self._vulkan_device
+        self._vulkan_device_checked = True
+        try:
+            run_kwargs: dict = {
+                'stdin': subprocess.DEVNULL,
+                'stdout': subprocess.PIPE,
+                'stderr': subprocess.STDOUT,
+                'cwd': str(binary.parent),
+                'timeout': 5.0,
+                'text': True,
+                'encoding': 'utf-8',
+                'errors': 'replace',
+            }
+            if os.name == 'nt':
+                run_kwargs['creationflags'] = getattr(subprocess, 'CREATE_NO_WINDOW', 0x08000000)
+            res = subprocess.run([str(binary), '--list-devices'], **run_kwargs)
+            devices: list[tuple[str, str]] = []
+            for line in (res.stdout or '').splitlines():
+                stripped = line.strip()
+                if stripped.startswith('Vulkan') and ':' in stripped:
+                    dev_id, desc = stripped.split(':', 1)
+                    devices.append((dev_id.strip(), desc.strip()))
+            if devices:
+                for dev_id, desc in devices:
+                    low = desc.lower()
+                    if any(k in low for k in ('nvidia', 'geforce', 'rtx', 'gtx', 'radeon', 'amd')):
+                        self._vulkan_device = dev_id
+                        return dev_id
+                self._vulkan_device = devices[0][0]
+                return self._vulkan_device
+        except Exception as err:
+            logging.debug('Could not enumerate llama-server Vulkan devices: %s', err)
+        return None
+
     def ensure_started(self, model_id: str, timeout_s: float = 35.0) -> int:
         with self._lock:
             entry = self.definition(model_id)
@@ -260,6 +312,9 @@ class BundledCleanupRuntime:
                 '--no-webui',
                 '--log-disable',
             ]
+            vulkan_dev = self._preferred_vulkan_device(binary)
+            if vulkan_dev:
+                cmd.extend(['--device', vulkan_dev, '--split-mode', 'none'])
             if entry.get('qwen3_no_think'):
                 cmd.extend(['--reasoning-budget', '0'])
             popen_kwargs: dict = {
@@ -273,6 +328,7 @@ class BundledCleanupRuntime:
             self._proc = subprocess.Popen(cmd, **popen_kwargs)
             self._port = port
             self._loaded_id = entry['id']
+            self._shader_warmed = False
             try:
                 self._wait_healthy(port, timeout_s=timeout_s)
             except Exception:
@@ -283,12 +339,45 @@ class BundledCleanupRuntime:
     def warm_in_background(self, model_id: str) -> None:
         if not self.is_ready_to_run(model_id):
             return
+        with self._warm_lock:
+            if self._warming:
+                return
+            self._warming = True
 
         def _warm():
             try:
-                self.ensure_started(model_id, timeout_s=45.0)
+                entry = self.definition(model_id)
+                if not self._lock.acquire(blocking=False):
+                    return
+                try:
+                    self.ensure_started(entry['id'], timeout_s=45.0)
+                    now = time.monotonic()
+                    if not self._shader_warmed:
+                        # Precompile Vulkan flash-attn pipelines with a realistic prompt size once per worker.
+                        self.chat(
+                            entry['id'],
+                            'Clean up this spoken transcript into natural written text.',
+                            self._SHADER_WARMUP_PROMPT,
+                            max_tokens=16,
+                            timeout_s=25.0,
+                        )
+                        self._shader_warmed = True
+                    elif now - self._last_use > self.IDLE_WAKE_SECONDS:
+                        # Page weights back into VRAM and ramp dGPU out of P8 while the user speaks.
+                        self.chat(
+                            entry['id'],
+                            'Return ok.',
+                            'ok',
+                            max_tokens=1,
+                            timeout_s=10.0,
+                        )
+                finally:
+                    self._lock.release()
             except Exception as err:
                 logging.warning('Bundled cleanup warm failed: %s', err)
+            finally:
+                with self._warm_lock:
+                    self._warming = False
 
         threading.Thread(target=_warm, daemon=True).start()
 
@@ -311,27 +400,21 @@ class BundledCleanupRuntime:
             if entry.get('qwen3_no_think'):
                 payload['chat_template_kwargs'] = {'enable_thinking': False}
             body = json.dumps(payload).encode('utf-8')
+            # llama-server (cpp-httplib) closes idle keep-alive sockets after 5s, causing
+            # WinError 10053 aborts on normal dictation gaps. Loopback connect is <0.3 ms.
             headers = {
                 'Content-Type': 'application/json',
                 'Accept': 'application/json',
-                'Connection': 'keep-alive',
+                'Connection': 'close',
                 'Content-Length': str(len(body)),
             }
 
             for attempt in range(2):
-                if self._conn is None:
-                    self._conn = http.client.HTTPConnection('127.0.0.1', port, timeout=timeout_s)
-                else:
-                    self._conn.timeout = timeout_s
-                    if self._conn.sock is not None:
-                        self._conn.sock.settimeout(timeout_s)
+                conn = http.client.HTTPConnection('127.0.0.1', port, timeout=timeout_s)
                 try:
-                    self._conn.request('POST', '/v1/chat/completions', body=body, headers=headers)
-                    resp = self._conn.getresponse()
+                    conn.request('POST', '/v1/chat/completions', body=body, headers=headers)
+                    resp = conn.getresponse()
                     raw = resp.read(512 * 1024)
-                    if resp.will_close or resp.status >= 400:
-                        self._conn.close()
-                        self._conn = None
                     if resp.status >= 500:
                         if attempt == 0:
                             logging.warning('Bundled cleanup returned HTTP %s; respawning worker', resp.status)
@@ -349,11 +432,9 @@ class BundledCleanupRuntime:
                     content = (choices[0].get('message') or {}).get('content')
                     if not isinstance(content, str):
                         raise ValueError('Bundled cleanup returned no message content')
+                    self._last_use = time.monotonic()
                     return content
                 except (http.client.HTTPException, ConnectionError, TimeoutError, OSError) as err:
-                    if self._conn is not None:
-                        self._conn.close()
-                        self._conn = None
                     needs_restart = isinstance(err, TimeoutError) or not self._is_alive()
                     if needs_restart:
                         self.close()
@@ -361,11 +442,11 @@ class BundledCleanupRuntime:
                         raise
                     logging.warning('Bundled cleanup request failed (%s); retrying on worker', err)
                     port = self.ensure_started(entry['id'], timeout_s=max(timeout_s, 35.0))
-                except Exception:
-                    if self._conn is not None:
-                        self._conn.close()
-                        self._conn = None
-                    raise
+                finally:
+                    try:
+                        conn.close()
+                    except Exception:
+                        pass
 
     def close(self) -> None:
         with self._lock:
@@ -379,6 +460,8 @@ class BundledCleanupRuntime:
             self._proc = None
             self._port = None
             self._loaded_id = None
+            self._shader_warmed = False
+            self._last_use = 0.0
             if proc is not None and proc.poll() is None:
                 try:
                     proc.terminate()
