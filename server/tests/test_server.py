@@ -223,6 +223,23 @@ class PreparationTests(unittest.TestCase):
                 self.assertEqual(engine.session.return_value.run.call_count, 3)
                 store.close()
 
+    def test_bundled_cleanup_prefers_cuda_over_vulkan_even_with_vulkan_backend(self):
+        from cleanup_runtime import BundledCleanupRuntime
+        with tempfile.TemporaryDirectory() as directory:
+            rt = BundledCleanupRuntime(models_dir=directory, backend='vulkan', server_root=Path(directory))
+            fake_out = (
+                'Available devices:\n'
+                '  CUDA0: NVIDIA GeForce RTX 4060 Laptop GPU (8187 MiB, 7300 MiB free)\n'
+                '  Vulkan0: Intel(R) UHD Graphics (8042 MiB, 7384 MiB free)\n'
+                '  Vulkan1: NVIDIA GeForce RTX 4060 Laptop GPU (7956 MiB, 7188 MiB free)\n'
+            )
+            fake_proc = SimpleNamespace(stdout=fake_out, returncode=0)
+            with patch('cleanup_runtime.subprocess.run', return_value=fake_proc) as run_mock:
+                self.assertEqual(rt._preferred_gpu_device(Path(directory) / 'llama-server.exe'), 'CUDA0')
+                self.assertEqual(rt._preferred_gpu_device(Path(directory) / 'llama-server.exe'), 'CUDA0')
+                run_mock.assert_called_once()
+            rt.close()
+
     def test_bundled_cleanup_prefers_discrete_vulkan_device(self):
         from cleanup_runtime import BundledCleanupRuntime
         with tempfile.TemporaryDirectory() as directory:
@@ -234,7 +251,27 @@ class PreparationTests(unittest.TestCase):
             )
             fake_proc = SimpleNamespace(stdout=fake_out, returncode=0)
             with patch('cleanup_runtime.subprocess.run', return_value=fake_proc):
-                self.assertEqual(rt._preferred_vulkan_device(Path(directory) / 'llama-server.exe'), 'Vulkan1')
+                self.assertEqual(rt._preferred_gpu_device(Path(directory) / 'llama-server.exe'), 'Vulkan1')
+            rt.close()
+
+        with tempfile.TemporaryDirectory() as directory:
+            rt_igpu = BundledCleanupRuntime(models_dir=directory, backend='auto', server_root=Path(directory))
+            fake_out = (
+                'Available devices:\n'
+                '  Vulkan0: Intel(R) UHD Graphics (8042 MiB, 7384 MiB free)\n'
+            )
+            fake_proc = SimpleNamespace(stdout=fake_out, returncode=0)
+            with patch('cleanup_runtime.subprocess.run', return_value=fake_proc):
+                self.assertEqual(rt_igpu._preferred_gpu_device(Path(directory) / 'llama-server.exe'), 'Vulkan0')
+            rt_igpu.close()
+
+    def test_bundled_cleanup_returns_none_for_cpu_backend(self):
+        from cleanup_runtime import BundledCleanupRuntime
+        with tempfile.TemporaryDirectory() as directory:
+            rt = BundledCleanupRuntime(models_dir=directory, backend='cpu', server_root=Path(directory))
+            with patch('cleanup_runtime.subprocess.run') as run_mock:
+                self.assertIsNone(rt._preferred_gpu_device(Path(directory) / 'llama-server.exe'))
+                run_mock.assert_not_called()
             rt.close()
 
     def test_authenticated_prepare_endpoint_and_readiness(self):

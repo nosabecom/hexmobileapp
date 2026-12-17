@@ -1,8 +1,9 @@
 """Bundled local GGUF cleanup runtime managed directly by hex_server.py (no Ollama required).
 
 Runs a private, loopback-only llama-server worker alongside transcribe.cpp using the
-same GPU backend (Vulkan/CUDA/CPU), keeping both Cohere Transcribe and our fine-tuned
-Qwen cleanup model warm in VRAM inside one unified server lifecycle.
+best available GPU backend (CUDA on NVIDIA when available, otherwise Vulkan/CPU),
+keeping both Cohere Transcribe and our fine-tuned Qwen cleanup model warm in VRAM
+inside one unified server lifecycle.
 """
 from __future__ import annotations
 
@@ -112,8 +113,8 @@ class BundledCleanupRuntime:
         self._shader_warmed: bool = False
         self._warm_lock = threading.Lock()
         self._warming: bool = False
-        self._vulkan_device_checked: bool = False
-        self._vulkan_device: str | None = None
+        self._gpu_device_checked: bool = False
+        self._gpu_device: str | None = None
         self._download_lock = threading.Lock()
         self._download_progress: dict[str, str | None] = {}
         atexit.register(self.close)
@@ -152,7 +153,7 @@ class BundledCleanupRuntime:
             installed = self.is_installed(entry['id'])
             detail = entry['detail']
             if not has_bin:
-                detail = 'Run scripts/setup-unified-server to install bundled Vulkan engine · ' + detail
+                detail = 'Run scripts/setup-unified-server to install bundled GPU engine · ' + detail
             items.append({
                 'id': entry['id'],
                 'name': entry['name'],
@@ -247,12 +248,12 @@ class BundledCleanupRuntime:
             time.sleep(0.25)
         raise TimeoutError('Bundled llama-server did not become healthy in time')
 
-    def _preferred_vulkan_device(self, binary: Path) -> str | None:
-        if self.backend not in ('auto', 'vulkan'):
+    def _preferred_gpu_device(self, binary: Path) -> str | None:
+        if self.backend == 'cpu':
             return None
-        if self._vulkan_device_checked:
-            return self._vulkan_device
-        self._vulkan_device_checked = True
+        if self._gpu_device_checked:
+            return self._gpu_device
+        self._gpu_device_checked = True
         try:
             run_kwargs: dict = {
                 'stdin': subprocess.DEVNULL,
@@ -267,23 +268,46 @@ class BundledCleanupRuntime:
             if os.name == 'nt':
                 run_kwargs['creationflags'] = getattr(subprocess, 'CREATE_NO_WINDOW', 0x08000000)
             res = subprocess.run([str(binary), '--list-devices'], **run_kwargs)
-            devices: list[tuple[str, str]] = []
+            cuda_devices: list[tuple[str, str]] = []
+            vulkan_devices: list[tuple[str, str]] = []
             for line in (res.stdout or '').splitlines():
                 stripped = line.strip()
-                if stripped.startswith('Vulkan') and ':' in stripped:
-                    dev_id, desc = stripped.split(':', 1)
-                    devices.append((dev_id.strip(), desc.strip()))
-            if devices:
-                for dev_id, desc in devices:
+                if ':' not in stripped:
+                    continue
+                dev_id, desc = stripped.split(':', 1)
+                dev_id = dev_id.strip()
+                desc = desc.strip()
+                if dev_id.startswith('CUDA'):
+                    cuda_devices.append((dev_id, desc))
+                elif dev_id.startswith('Vulkan'):
+                    vulkan_devices.append((dev_id, desc))
+
+            if cuda_devices:
+                for dev_id, desc in cuda_devices:
+                    low = desc.lower()
+                    if any(k in low for k in ('nvidia', 'geforce', 'rtx', 'gtx', 'quadro', 'tesla', 'titan')):
+                        self._gpu_device = dev_id
+                        return dev_id
+                self._gpu_device = cuda_devices[0][0]
+                return self._gpu_device
+
+            if vulkan_devices:
+                for dev_id, desc in vulkan_devices:
                     low = desc.lower()
                     if any(k in low for k in ('nvidia', 'geforce', 'rtx', 'gtx', 'radeon', 'amd')):
-                        self._vulkan_device = dev_id
+                        self._gpu_device = dev_id
                         return dev_id
-                self._vulkan_device = devices[0][0]
-                return self._vulkan_device
+                self._gpu_device = next(
+                    (dev_id for dev_id, _ in vulkan_devices if dev_id == 'Vulkan0'),
+                    vulkan_devices[0][0],
+                )
+                return self._gpu_device
         except Exception as err:
-            logging.debug('Could not enumerate llama-server Vulkan devices: %s', err)
+            logging.debug('Could not enumerate llama-server GPU devices: %s', err)
         return None
+
+    def _preferred_vulkan_device(self, binary: Path) -> str | None:
+        return self._preferred_gpu_device(binary)
 
     def ensure_started(self, model_id: str, timeout_s: float = 35.0) -> int:
         with self._lock:
@@ -312,9 +336,10 @@ class BundledCleanupRuntime:
                 '--no-webui',
                 '--log-disable',
             ]
-            vulkan_dev = self._preferred_vulkan_device(binary)
-            if vulkan_dev:
-                cmd.extend(['--device', vulkan_dev, '--split-mode', 'none'])
+            gpu_dev = self._preferred_gpu_device(binary)
+            if gpu_dev:
+                logging.info('Bundled llama-server selected GPU device: %s', gpu_dev)
+                cmd.extend(['--device', gpu_dev, '--split-mode', 'none'])
             if entry.get('qwen3_no_think'):
                 cmd.extend(['--reasoning-budget', '0'])
             popen_kwargs: dict = {
@@ -353,7 +378,7 @@ class BundledCleanupRuntime:
                     self.ensure_started(entry['id'], timeout_s=45.0)
                     now = time.monotonic()
                     if not self._shader_warmed:
-                        # Precompile Vulkan flash-attn pipelines with a realistic prompt size once per worker.
+                        # Warm GPU kernels / flash-attn pipelines with a realistic prompt size once per worker.
                         self.chat(
                             entry['id'],
                             'Clean up this spoken transcript into natural written text.',
