@@ -382,4 +382,152 @@ class CohereV2Tests(unittest.TestCase):
                 server.shutdown(); server.server_close(); thread.join()
 
 
+class OpenAITranscriptionsTests(unittest.TestCase):
+    @staticmethod
+    def _multipart(fields, file_bytes=None, filename='audio.wav', boundary='----HexTestBoundary'):
+        chunks = []
+        for key, value in fields.items():
+            chunks.append(
+                f'--{boundary}\r\n'
+                f'Content-Disposition: form-data; name="{key}"\r\n\r\n'
+                f'{value}\r\n'.encode('utf-8')
+            )
+        if file_bytes is not None:
+            chunks.append(
+                f'--{boundary}\r\n'
+                f'Content-Disposition: form-data; name="file"; filename="{filename}"\r\n'
+                f'Content-Type: audio/wav\r\n\r\n'.encode('utf-8')
+                + file_bytes
+                + b'\r\n'
+            )
+        chunks.append(f'--{boundary}--\r\n'.encode('utf-8'))
+        return f'multipart/form-data; boundary={boundary}', b''.join(chunks)
+
+    def test_openai_endpoint_transcribes_and_postprocesses_by_default(self):
+        import json as json_mod
+        calls = []
+        pp = MagicMock()
+        pp.clean.return_value = {
+            'text': 'Cleaned Qwen output.',
+            'raw_text': 'um cleaned coin output',
+            'postprocessed': True,
+            'backend': 'bundled',
+            'postprocess_ms': 120,
+            'error': None,
+        }
+        cust = MagicMock()
+        cust.snapshot.return_value = {
+            'revision': 'rev1',
+            'vocabulary': [{'term': 'Qwen', 'sounds_like': ['coin']}],
+        }
+        server = make_server(
+            '127.0.0.1', 0, 'secret-token',
+            lambda data: calls.append(data) or 'um cleaned coin output',
+            'cohere_transcribe_2',
+            customizations=cust,
+            postprocessor=pp,
+        )
+        thread = threading.Thread(target=server.serve_forever, daemon=True); thread.start()
+        try:
+            ct, body = self._multipart(
+                {'model': 'default', 'prompt': 'Tailscale\nGodseye'},
+                file_bytes=wav(1000),
+            )
+            c = http.client.HTTPConnection(*server.server_address)
+            c.request('POST', '/v1/audio/transcriptions', body, {
+                'Authorization': 'Bearer secret-token',
+                'Content-Type': ct,
+            })
+            r = c.getresponse(); payload = json_mod.loads(r.read()); c.close()
+            self.assertEqual(r.status, 200)
+            self.assertEqual(payload, {'text': 'Cleaned Qwen output.'})
+            self.assertEqual(len(calls), 1)
+            pp.clean.assert_called_once()
+            clean_args, clean_kwargs = pp.clean.call_args
+            self.assertEqual(clean_args[0], 'um cleaned coin output')
+            self.assertEqual(
+                clean_kwargs['vocabulary'],
+                [{'term': 'Qwen', 'sounds_like': ['coin']}, 'Tailscale', 'Godseye'],
+            )
+
+            # Opting out of postprocess returns raw ASR text directly, and /audio/transcriptions alias works.
+            pp.clean.reset_mock()
+            ct2, body2 = self._multipart(
+                {'model': 'whisper-1', 'postprocess': 'false', 'response_format': 'text'},
+                file_bytes=wav(1000),
+            )
+            c = http.client.HTTPConnection(*server.server_address)
+            c.request('POST', '/audio/transcriptions', body2, {
+                'Authorization': 'Bearer secret-token',
+                'Content-Type': ct2,
+            })
+            r = c.getresponse(); raw_resp = r.read().decode('utf-8'); c.close()
+            self.assertEqual(r.status, 200)
+            self.assertEqual(raw_resp, 'um cleaned coin output')
+            pp.clean.assert_not_called()
+
+            # Silence skips ASR and postprocessing cleanly.
+            ct3, body3 = self._multipart({'model': 'default'}, file_bytes=wav(0))
+            c = http.client.HTTPConnection(*server.server_address)
+            c.request('POST', '/v1/audio/transcriptions', body3, {
+                'Authorization': 'Bearer secret-token',
+                'Content-Type': ct3,
+            })
+            r = c.getresponse(); silent_payload = json_mod.loads(r.read()); c.close()
+            self.assertEqual(r.status, 200)
+            self.assertEqual(silent_payload, {'text': ''})
+            self.assertEqual(len(calls), 2)
+        finally:
+            server.shutdown(); server.server_close(); thread.join()
+
+    def test_openai_endpoint_model_resolution_and_validation(self):
+        import json as json_mod
+        with tempfile.TemporaryDirectory() as directory:
+            store = ModelStore(directory)
+            engine = MagicMock()
+            engine.session.return_value.run.return_value.text = 'remote desktop ok'
+            server = make_server('127.0.0.1', 0, 'secret-token', None, 'parakeet_unified_en', store)
+            thread = threading.Thread(target=server.serve_forever, daemon=True); thread.start()
+            try:
+                with patch.dict(sys.modules, {'transcribe_cpp': SimpleNamespace(Model=lambda *a, **kw: engine)}), patch.object(store, 'installed', return_value=True):
+                    # Explicit Hex model ID is used directly.
+                    ct, body = self._multipart({'model': 'cohere_transcribe_2', 'language': 'auto'}, file_bytes=wav(1000))
+                    c = http.client.HTTPConnection(*server.server_address)
+                    c.request('POST', '/v1/audio/transcriptions', body, {
+                        'Authorization': 'Bearer secret-token',
+                        'Content-Type': ct,
+                    })
+                    r = c.getresponse(); payload = json_mod.loads(r.read()); c.close()
+                    self.assertEqual(r.status, 200)
+                    self.assertEqual(payload['text'], 'remote desktop ok')
+                    self.assertEqual(store.loaded, 'cohere_transcribe_2')
+
+                    # Placeholder OpenAI model name reuses the loaded model instead of failing.
+                    ct2, body2 = self._multipart({'model': 'gpt-4o-transcribe'}, file_bytes=wav(1000))
+                    c = http.client.HTTPConnection(*server.server_address)
+                    c.request('POST', '/v1/audio/transcriptions', body2, {
+                        'Authorization': 'Bearer secret-token',
+                        'Content-Type': ct2,
+                    })
+                    r = c.getresponse(); payload2 = json_mod.loads(r.read()); c.close()
+                    self.assertEqual(r.status, 200)
+                    self.assertEqual(payload2['text'], 'remote desktop ok')
+                    self.assertEqual(store.loaded, 'cohere_transcribe_2')
+
+                # Auth, Content-Type, and missing file validation.
+                ct_nofile, body_nofile = self._multipart({'model': 'default'}, file_bytes=None)
+                for path, hdrs, req_body, expected in (
+                    ('/v1/audio/transcriptions', {'Authorization': 'Bearer wrong', 'Content-Type': ct}, body, 401),
+                    ('/v1/audio/transcriptions', {'Authorization': 'Bearer secret-token', 'Content-Type': 'application/json'}, b'{"x":1}' * 10, 415),
+                    ('/v1/audio/transcriptions', {'Authorization': 'Bearer secret-token', 'Content-Type': ct_nofile}, body_nofile, 400),
+                ):
+                    c = http.client.HTTPConnection(*server.server_address)
+                    c.request('POST', path, req_body, hdrs)
+                    r = c.getresponse(); r.read(); c.close()
+                    self.assertEqual(r.status, expected)
+                store.close()
+            finally:
+                server.shutdown(); server.server_close(); thread.join()
+
+
 if __name__ == '__main__': unittest.main()

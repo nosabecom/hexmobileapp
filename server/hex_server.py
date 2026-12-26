@@ -9,6 +9,7 @@ import logging
 import math
 import os
 from pathlib import Path
+import re
 import secrets
 import socket
 import struct
@@ -28,6 +29,11 @@ except ImportError:
     _audioop = None
 
 MAX_BYTES = 16000 * 2 * 120 + 44
+MAX_OPENAI_SECONDS = 300
+MAX_OPENAI_BYTES = 16000 * 2 * MAX_OPENAI_SECONDS + 256 * 1024
+_BOUNDARY_RE = re.compile(r'(?:^|;)\s*boundary=(?:"([^"]+)"|([^;\s]+))', re.IGNORECASE)
+_DISPOSITION_NAME_RE = re.compile(r'(?:^|;)\s*name="([^"]+)"', re.IGNORECASE)
+_DISPOSITION_FILENAME_RE = re.compile(r'(?:^|;)\s*filename="([^"]*)"', re.IGNORECASE)
 
 
 class HexHTTPServer(ThreadingHTTPServer):
@@ -50,14 +56,14 @@ def _decode_context_header(raw):
         return ''
 
 
-def validate_wav(data):
+def validate_wav(data, max_seconds=120):
     try:
         with wave.open(io.BytesIO(data)) as audio:
             if (audio.getnchannels(), audio.getsampwidth(), audio.getframerate(), audio.getcomptype()) != (1, 2, 16000, "NONE"):
                 raise ValueError("Expected mono 16 kHz PCM16 WAV")
             frames = audio.getnframes()
-            if not 1600 <= frames <= 16000 * 120:
-                raise ValueError("Audio must be 0.1–120 seconds")
+            if not 1600 <= frames <= 16000 * max_seconds:
+                raise ValueError(f"Audio must be 0.1–{max_seconds} seconds")
             pcm = audio.readframes(frames)
             if len(pcm) != frames * 2:
                 raise ValueError("Truncated WAV")
@@ -71,6 +77,94 @@ def validate_wav(data):
             return math.sqrt(energy / len(sampled)) / 32768
     except (wave.Error, EOFError) as error:
         raise ValueError("Invalid WAV") from error
+
+
+def parse_multipart_form_data(content_type, body):
+    """Parse a binary-safe multipart/form-data payload without external deps."""
+    match = _BOUNDARY_RE.search(content_type or '')
+    if not match:
+        raise ValueError("Missing multipart boundary")
+    boundary_str = (match.group(1) or match.group(2) or '').strip()
+    if not boundary_str or len(boundary_str) > 200:
+        raise ValueError("Invalid multipart boundary")
+    delimiter = b'--' + boundary_str.encode('latin-1', errors='strict')
+    segments = body.split(delimiter)
+    if len(segments) < 3:
+        raise ValueError("Malformed multipart body")
+    fields = {}
+    files = {}
+    for segment in segments[1:]:
+        if segment.startswith(b'--'):
+            break
+        if segment.startswith(b'\r\n'):
+            segment = segment[2:]
+        elif segment.startswith(b'\n'):
+            segment = segment[1:]
+        else:
+            continue
+        sep = b'\r\n\r\n'
+        idx = segment.find(sep)
+        if idx == -1:
+            sep = b'\n\n'
+            idx = segment.find(sep)
+        if idx == -1:
+            raise ValueError("Malformed multipart part headers")
+        raw_headers = segment[:idx].decode('latin-1', errors='replace')
+        payload = segment[idx + len(sep):]
+        if payload.endswith(b'\r\n'):
+            payload = payload[:-2]
+        elif payload.endswith(b'\n'):
+            payload = payload[:-1]
+        disposition = ''
+        for line in raw_headers.splitlines():
+            if ':' in line:
+                k, v = line.split(':', 1)
+                if k.strip().lower() == 'content-disposition':
+                    disposition = v.strip()
+                    break
+        name_match = _DISPOSITION_NAME_RE.search(disposition)
+        if not name_match:
+            continue
+        field_name = name_match.group(1)
+        if _DISPOSITION_FILENAME_RE.search(disposition) or field_name == 'file':
+            files[field_name] = payload
+        else:
+            fields[field_name] = payload.decode('utf-8', errors='replace')
+    return fields, files
+
+
+def _extract_prompt_terms(prompt_text, max_terms=64):
+    """Extract concise vocabulary hints from an OpenAI Transcriptions prompt field."""
+    if not prompt_text:
+        return []
+    terms = []
+    seen = set()
+    for part in re.split(r'[\r\n,;]+', prompt_text):
+        term = part.strip()
+        if not term or len(term) > 64:
+            continue
+        key = term.lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        terms.append(term)
+        if len(terms) >= max_terms:
+            break
+    return terms
+
+
+def _resolve_openai_model(requested_model, store, default_model):
+    """Map an OpenAI-style model parameter to a known Hex server model ID."""
+    if store is None:
+        return default_model
+    candidate = (requested_model or '').strip()
+    if candidate and candidate.lower() not in ('default', 'auto', 'hex'):
+        try:
+            store.definition(candidate)
+            return candidate
+        except ValueError:
+            pass
+    return store.loaded or store.preferred(default_model)
 
 
 def make_server(host, port, token, transcribe, model_name, store=None, customizations=None, postprocessor=None):
@@ -90,6 +184,18 @@ def make_server(host, port, token, transcribe, model_name, store=None, customiza
             data = json.dumps(payload).encode()
             self.send_response(status)
             self.send_header('Content-Type', 'application/json')
+            self.send_header('Content-Length', str(len(data)))
+            self.send_header('Cache-Control', 'no-store')
+            self.end_headers()
+            try:
+                self.wfile.write(data)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+
+        def reply_text(self, status, text):
+            data = (text or '').encode('utf-8')
+            self.send_response(status)
+            self.send_header('Content-Type', 'text/plain; charset=utf-8')
             self.send_header('Content-Length', str(len(data)))
             self.send_header('Cache-Control', 'no-store')
             self.end_headers()
@@ -258,6 +364,8 @@ def make_server(host, port, token, transcribe, model_name, store=None, customiza
                     except Exception: logging.error('Model download failed: %s', model_id)
                 threading.Thread(target=download, daemon=True).start()
                 return self.reply(200, {'status': 'Requested'})
+            if self.path.split('?', 1)[0] in ('/v1/audio/transcriptions', '/audio/transcriptions'):
+                return self._handle_openai_transcription()
             if self.path != '/transcribe':
                 self.close_connection = True
                 return self.reply(404, {'error': 'Not found'})
@@ -328,6 +436,92 @@ def make_server(host, port, token, transcribe, model_name, store=None, customiza
             except Exception:
                 logging.exception('Transcription engine failed')
                 self.reply(500, {'error': 'Transcription failed'})
+            finally:
+                gate.release()
+
+        def _handle_openai_transcription(self):
+            """OpenAI-compatible POST /v1/audio/transcriptions for desktop Hex Remote Dictation."""
+            if self.headers.get('Transfer-Encoding'):
+                self.close_connection = True
+                return self.reply(400, {'error': 'Use Content-Length'})
+            try:
+                length = int(self.headers.get('Content-Length', '0'))
+            except ValueError:
+                self.close_connection = True
+                return self.reply(400, {'error': 'Invalid Content-Length'})
+            if not 44 <= length <= MAX_OPENAI_BYTES:
+                self.close_connection = True
+                return self.reply(413, {'error': 'Recording too large or empty'})
+            content_type = self.headers.get('Content-Type', '')
+            if content_type.split(';', 1)[0].strip().lower() != 'multipart/form-data':
+                self.close_connection = True
+                return self.reply(415, {'error': 'Expected multipart/form-data'})
+            if not gate.acquire(blocking=False):
+                self.close_connection = True
+                return self.reply(429, {'error': 'Already transcribing; try again'})
+            try:
+                body = self.rfile.read(length)
+                if len(body) != length:
+                    return self.reply(400, {'error': 'Incomplete request'})
+                fields, files = parse_multipart_form_data(content_type, body)
+                audio_data = files.get('file')
+                if not audio_data:
+                    return self.reply(400, {'error': 'Missing file field'})
+                rms = validate_wav(audio_data, max_seconds=MAX_OPENAI_SECONDS)
+                resolved_model = _resolve_openai_model(fields.get('model'), store, model_name)
+                transcript_style = (
+                    fields.get('transcript_style') or self.headers.get('X-Hex-Transcript-Style') or ''
+                ).strip() or None
+                language = (
+                    fields.get('language') or self.headers.get('X-Hex-Language') or ''
+                ).strip() or None
+                raw_text = '' if rms < 0.001 else (
+                    store(audio_data, resolved_model, transcript_style=transcript_style, language=language)
+                    if store else transcribe(audio_data)
+                )
+                text = raw_text
+                raw_pp = fields.get('postprocess')
+                if raw_pp is None:
+                    raw_pp = self.headers.get('X-Hex-Postprocess')
+                postprocess_enabled = (
+                    True if raw_pp is None else raw_pp.strip().lower() not in ('0', 'false', 'no', 'off')
+                )
+                if postprocess_enabled and postprocessor is not None and raw_text:
+                    style = (
+                        fields.get('postprocess_style')
+                        or self.headers.get('X-Hex-Postprocess-Style')
+                        or ''
+                    ).strip().lower() or None
+                    before = _decode_context_header(self.headers.get('X-Hex-Context-Before'))
+                    after = _decode_context_header(self.headers.get('X-Hex-Context-After'))
+                    vocabulary = []
+                    if customizations is not None:
+                        try:
+                            synced_vocab = customizations.snapshot().get('vocabulary')
+                            if isinstance(synced_vocab, list):
+                                vocabulary.extend(synced_vocab)
+                        except (OSError, ValueError):
+                            pass
+                    vocabulary.extend(_extract_prompt_terms(fields.get('prompt', '')))
+                    postprocess_result = postprocessor.clean(
+                        raw_text,
+                        vocabulary=vocabulary or None,
+                        style=style,
+                        before=before,
+                        after=after,
+                    )
+                    text = postprocess_result['text']
+                response_format = (fields.get('response_format') or 'json').strip().lower()
+                if response_format == 'text':
+                    return self.reply_text(200, text)
+                return self.reply(200, {'text': text})
+            except ValueError as error:
+                return self.reply(400, {'error': str(error)})
+            except (TimeoutError, ConnectionError):
+                return self.reply(408, {'error': 'Upload timed out'})
+            except Exception:
+                logging.exception('OpenAI transcription endpoint failed')
+                return self.reply(500, {'error': 'Transcription failed'})
             finally:
                 gate.release()
 
