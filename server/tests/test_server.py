@@ -466,8 +466,18 @@ class OpenAITranscriptionsTests(unittest.TestCase):
             self.assertEqual(raw_resp, 'um cleaned coin output')
             pp.clean.assert_not_called()
 
-            # Silence skips ASR and postprocessing cleanly.
-            ct3, body3 = self._multipart({'model': 'default'}, file_bytes=wav(0))
+            # Silence skips ASR and postprocessing cleanly (also test unquoted Content-Disposition tokens).
+            ct3 = 'multipart/form-data; boundary=UnquotedBoundary'
+            body3 = (
+                b'--UnquotedBoundary\r\n'
+                b'Content-Disposition: form-data; name=model\r\n\r\n'
+                b'default\r\n'
+                b'--UnquotedBoundary\r\n'
+                b'Content-Disposition: form-data; name=file; filename=audio.wav\r\n'
+                b'Content-Type: audio/wav\r\n\r\n'
+                + wav(0)
+                + b'\r\n--UnquotedBoundary--\r\n'
+            )
             c = http.client.HTTPConnection(*server.server_address)
             c.request('POST', '/v1/audio/transcriptions', body3, {
                 'Authorization': 'Bearer secret-token',

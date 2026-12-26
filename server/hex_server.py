@@ -32,8 +32,8 @@ MAX_BYTES = 16000 * 2 * 120 + 44
 MAX_OPENAI_SECONDS = 300
 MAX_OPENAI_BYTES = 16000 * 2 * MAX_OPENAI_SECONDS + 256 * 1024
 _BOUNDARY_RE = re.compile(r'(?:^|;)\s*boundary=(?:"([^"]+)"|([^;\s]+))', re.IGNORECASE)
-_DISPOSITION_NAME_RE = re.compile(r'(?:^|;)\s*name="([^"]+)"', re.IGNORECASE)
-_DISPOSITION_FILENAME_RE = re.compile(r'(?:^|;)\s*filename="([^"]*)"', re.IGNORECASE)
+_DISPOSITION_NAME_RE = re.compile(r'(?:^|;)\s*name=(?:"([^"]+)"|([^;\s]+))', re.IGNORECASE)
+_DISPOSITION_FILENAME_RE = re.compile(r'(?:^|;)\s*filename=(?:"([^"]*)"|([^;\s]*))', re.IGNORECASE)
 
 
 class HexHTTPServer(ThreadingHTTPServer):
@@ -125,7 +125,7 @@ def parse_multipart_form_data(content_type, body):
         name_match = _DISPOSITION_NAME_RE.search(disposition)
         if not name_match:
             continue
-        field_name = name_match.group(1)
+        field_name = name_match.group(1) or name_match.group(2)
         if _DISPOSITION_FILENAME_RE.search(disposition) or field_name == 'file':
             files[field_name] = payload
         else:
