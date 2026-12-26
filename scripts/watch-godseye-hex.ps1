@@ -2,7 +2,8 @@
 param(
     [Parameter(Mandatory)][string]$ServerUrl,
     [Parameter(Mandatory)][string]$TokenFile,
-    [int]$PollSeconds = 10,
+    [int]$PollSeconds = 60,
+    [int]$OfflinePollSeconds = 15,
     [int]$FailThreshold = 2,
     [int]$HealthTimeoutSec = 4,
     [string]$HexPath,
@@ -12,7 +13,8 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-if ($PollSeconds -lt 2) { $PollSeconds = 2 }
+if ($PollSeconds -lt 10) { $PollSeconds = 10 }
+if ($OfflinePollSeconds -lt 5) { $OfflinePollSeconds = 5 }
 if ($FailThreshold -lt 1) { $FailThreshold = 1 }
 if ($HealthTimeoutSec -lt 1) { $HealthTimeoutSec = 1 }
 if (-not $StatusFile) { $StatusFile = Join-Path $PSScriptRoot 'newera-failover-status.json' }
@@ -44,18 +46,22 @@ function Resolve-HexBinary {
     return $null
 }
 
-function Write-Status {
+$script:lastStatusKey = $null
+function Write-StatusIfChanged {
     param(
         [string]$Mode,
         [bool]$ServerHealthy,
         [int]$ConsecutiveFailures,
         [string]$Note = ''
     )
+    $key = "$Mode|$ServerHealthy|$ConsecutiveFailures|$Note"
+    if ($key -eq $script:lastStatusKey) { return }
+    $script:lastStatusKey = $key
     $payload = @{
         mode = $Mode
         serverHealthy = $ServerHealthy
         consecutiveFailures = $ConsecutiveFailures
-        checkedAt = [DateTimeOffset]::UtcNow.ToString('o')
+        changedAt = [DateTimeOffset]::UtcNow.ToString('o')
         note = $Note
     }
     try {
@@ -65,25 +71,11 @@ function Write-Status {
     }
 }
 
-function Test-GodseyeHealth {
-    param([string]$Token)
-    try {
-        $resp = Invoke-RestMethod -Method Get -Uri $healthUri `
-            -Headers @{ Authorization = "Bearer $Token" } `
-            -TimeoutSec $HealthTimeoutSec -UseBasicParsing
-        return ($null -ne $resp)
-    } catch {
-        return $false
-    }
-}
-
 function Get-HexRemoteSetting {
     param([string]$HexBin)
     try {
         $out = & $HexBin settings get remote_transcription.use_for.dictation 2>&1
-        if ($LASTEXITCODE -ne 0) {
-            return 'unsupported'
-        }
+        if ($LASTEXITCODE -ne 0) { return 'unsupported' }
         $text = ($out -join "`n").Trim().ToLowerInvariant()
         if ($text -match '\btrue\b|\bon\b') { return 'remote' }
         if ($text -match '\bfalse\b|\boff\b') { return 'local' }
@@ -103,6 +95,35 @@ function Set-HexRemoteMode {
     return ($LASTEXITCODE -eq 0)
 }
 
+Add-Type -AssemblyName System.Net.Http
+Add-Type -TypeDefinition @"
+using System;
+using System.Net.NetworkInformation;
+using System.Threading;
+
+public sealed class HexNetWakeWatcher : IDisposable {
+    public readonly AutoResetEvent Signal = new AutoResetEvent(false);
+    private readonly NetworkAvailabilityChangedEventHandler _avail;
+    private readonly NetworkAddressChangedEventHandler _addr;
+    private bool _disposed;
+
+    public HexNetWakeWatcher() {
+        _avail = (s, e) => { try { Signal.Set(); } catch {} };
+        _addr = (s, e) => { try { Signal.Set(); } catch {} };
+        NetworkChange.NetworkAvailabilityChanged += _avail;
+        NetworkChange.NetworkAddressChanged += _addr;
+    }
+
+    public void Dispose() {
+        if (_disposed) return;
+        _disposed = true;
+        NetworkChange.NetworkAvailabilityChanged -= _avail;
+        NetworkChange.NetworkAddressChanged -= _addr;
+        Signal.Dispose();
+    }
+}
+"@
+
 $mutex = $null
 $createdNew = $false
 if (-not $Once) {
@@ -113,67 +134,122 @@ if (-not $Once) {
     }
 }
 
+# Reusable keep-alive HttpClient avoids repeated TLS handshakes on steady-state checks.
+$httpHandler = New-Object System.Net.Http.HttpClientHandler
+$httpClient = New-Object System.Net.Http.HttpClient($httpHandler)
+$httpClient.Timeout = [TimeSpan]::FromSeconds($HealthTimeoutSec)
+
+# Native .NET event-driven wakeup on Wi-Fi / Tailscale interface changes (0% CPU while sleeping).
+$netWatcher = if (-not $Once) { New-Object HexNetWakeWatcher } else { $null }
+$wakeEvent = if ($netWatcher) { $netWatcher.Signal } else { $null }
+
+$cachedHexBin = $null
+$cachedToken = ''
+$cachedTokenMtime = [DateTime]::MinValue
+$cachedMode = $null
 $consecutiveFailures = 0
+
+function Get-CachedToken {
+    try {
+        $info = Get-Item -LiteralPath $TokenFile -ErrorAction Stop
+        if ($info.LastWriteTimeUtc -ne $script:cachedTokenMtime -or -not $script:cachedToken) {
+            $script:cachedToken = (Get-Content -LiteralPath $TokenFile -Raw -Encoding UTF8).Trim()
+            $script:cachedTokenMtime = $info.LastWriteTimeUtc
+            $httpClient.DefaultRequestHeaders.Remove('Authorization') | Out-Null
+            if ($script:cachedToken) {
+                $httpClient.DefaultRequestHeaders.Authorization =
+                    New-Object System.Net.Http.Headers.AuthenticationHeaderValue('Bearer', $script:cachedToken)
+            }
+        }
+        return $script:cachedToken
+    } catch {
+        return ''
+    }
+}
+
+function Test-GodseyeHealth {
+    if (-not (Get-CachedToken)) { return $false }
+    try {
+        $resp = $httpClient.GetAsync($healthUri).GetAwaiter().GetResult()
+        try {
+            return $resp.IsSuccessStatusCode
+        } finally {
+            $resp.Dispose()
+        }
+    } catch {
+        return $false
+    }
+}
 
 try {
     while ($true) {
         if (Test-Path -LiteralPath $PauseFile) {
-            Write-Status -Mode 'paused' -ServerHealthy $false -ConsecutiveFailures $consecutiveFailures -Note 'Paused by sentinel file.'
+            Write-StatusIfChanged -Mode 'paused' -ServerHealthy $false -ConsecutiveFailures $consecutiveFailures -Note 'Paused by sentinel file.'
             if ($Once) { break }
-            Start-Sleep -Seconds $PollSeconds
+            [void]$wakeEvent.WaitOne($PollSeconds * 1000)
             continue
         }
 
-        $hexBin = Resolve-HexBinary -ExplicitPath $HexPath
-        if (-not $hexBin) {
-            Write-Status -Mode 'unavailable' -ServerHealthy $false -ConsecutiveFailures $consecutiveFailures -Note 'hex CLI not found.'
+        if (-not $cachedHexBin -or -not (Test-Path -LiteralPath $cachedHexBin)) {
+            $cachedHexBin = Resolve-HexBinary -ExplicitPath $HexPath
+            $cachedMode = $null
+        }
+        if (-not $cachedHexBin) {
+            Write-StatusIfChanged -Mode 'unavailable' -ServerHealthy $false -ConsecutiveFailures $consecutiveFailures -Note 'hex CLI not found.'
             if ($Once) { break }
-            Start-Sleep -Seconds $PollSeconds
+            [void]$wakeEvent.WaitOne($PollSeconds * 1000)
             continue
         }
 
-        $token = ''
-        try {
-            $token = (Get-Content -LiteralPath $TokenFile -Raw -Encoding UTF8).Trim()
-        } catch {
-            $token = ''
+        # Only probe the CLI for current mode on startup (or after an unsupported/error state).
+        if ($null -eq $cachedMode -or $cachedMode -in @('unsupported', 'unknown', 'error')) {
+            $cachedMode = Get-HexRemoteSetting -HexBin $cachedHexBin
         }
 
-        $healthy = if ($token) { Test-GodseyeHealth -Token $token } else { $false }
+        $healthy = Test-GodseyeHealth
         if ($healthy) {
             $consecutiveFailures = 0
         } else {
             $consecutiveFailures++
         }
 
-        $current = Get-HexRemoteSetting -HexBin $hexBin
-        if ($current -eq 'unsupported') {
-            Write-Status -Mode 'unsupported' -ServerHealthy $healthy -ConsecutiveFailures $consecutiveFailures `
+        if ($cachedMode -eq 'unsupported') {
+            Write-StatusIfChanged -Mode 'unsupported' -ServerHealthy $healthy -ConsecutiveFailures $consecutiveFailures `
                 -Note 'Installed Hex build does not expose remote_transcription.use_for.dictation yet. Update Hex to the latest dev build.'
         } elseif ($healthy) {
-            if ($current -ne 'remote') {
-                $ok = Set-HexRemoteMode -HexBin $hexBin -EnableRemote $true
+            if ($cachedMode -ne 'remote') {
+                $ok = Set-HexRemoteMode -HexBin $cachedHexBin -EnableRemote $true
+                if ($ok) { $cachedMode = 'remote' }
                 $note = if ($ok) { 'Switched to Godseye remote dictation.' } else { 'Failed to enable remote dictation.' }
-                Write-Status -Mode (if ($ok) { 'remote' } else { $current }) -ServerHealthy $true -ConsecutiveFailures 0 -Note $note
+                Write-StatusIfChanged -Mode $cachedMode -ServerHealthy $true -ConsecutiveFailures 0 -Note $note
             } else {
-                Write-Status -Mode 'remote' -ServerHealthy $true -ConsecutiveFailures 0
+                Write-StatusIfChanged -Mode 'remote' -ServerHealthy $true -ConsecutiveFailures 0
             }
         } elseif ($consecutiveFailures -ge $FailThreshold) {
-            if ($current -ne 'local') {
-                $ok = Set-HexRemoteMode -HexBin $hexBin -EnableRemote $false
+            if ($cachedMode -ne 'local') {
+                $ok = Set-HexRemoteMode -HexBin $cachedHexBin -EnableRemote $false
+                if ($ok) { $cachedMode = 'local' }
                 $note = if ($ok) { 'Godseye unreachable; fell back to local Hex dictation.' } else { 'Failed to fall back to local dictation.' }
-                Write-Status -Mode (if ($ok) { 'local' } else { $current }) -ServerHealthy $false -ConsecutiveFailures $consecutiveFailures -Note $note
+                Write-StatusIfChanged -Mode $cachedMode -ServerHealthy $false -ConsecutiveFailures $consecutiveFailures -Note $note
             } else {
-                Write-Status -Mode 'local' -ServerHealthy $false -ConsecutiveFailures $consecutiveFailures -Note 'Waiting for Godseye to return.'
+                Write-StatusIfChanged -Mode 'local' -ServerHealthy $false -ConsecutiveFailures $consecutiveFailures -Note 'Waiting for Godseye to return.'
             }
         } else {
-            Write-Status -Mode $current -ServerHealthy $false -ConsecutiveFailures $consecutiveFailures -Note 'Transient health miss; waiting for threshold.'
+            Write-StatusIfChanged -Mode $cachedMode -ServerHealthy $false -ConsecutiveFailures $consecutiveFailures -Note 'Transient health miss; waiting for threshold.'
         }
 
         if ($Once) { break }
-        Start-Sleep -Seconds $PollSeconds
+        $waitSec = if ($healthy) { $PollSeconds } else { $OfflinePollSeconds }
+        $wokenByNet = $wakeEvent.WaitOne($waitSec * 1000)
+        if ($wokenByNet) {
+            # Brief settle delay when Wi-Fi / Tailscale interfaces change.
+            Start-Sleep -Milliseconds 1500
+        }
     }
 } finally {
+    if ($netWatcher) { $netWatcher.Dispose() }
+    $httpClient.Dispose()
+    $httpHandler.Dispose()
     if ($mutex -and $createdNew) {
         try { $mutex.ReleaseMutex() } catch {}
         $mutex.Dispose()

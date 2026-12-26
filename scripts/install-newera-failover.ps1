@@ -2,7 +2,8 @@ param(
     [Parameter(Mandatory)][string]$ServerUrl,
     [Parameter(Mandatory)][string]$TokenFile,
     [string]$ModelId = 'default',
-    [int]$PollSeconds = 10,
+    [int]$PollSeconds = 60,
+    [int]$OfflinePollSeconds = 15,
     [int]$FailThreshold = 2,
     [int]$UnloadIdleMinutes = 5,
     [switch]$SkipHexConfig
@@ -49,10 +50,10 @@ if (-not $SkipHexConfig) {
 }
 
 # Verify one probe cycle before registering the persistent logon watcher.
-& $script -ServerUrl $ServerUrl -TokenFile $tokenPath -PollSeconds $PollSeconds -FailThreshold $FailThreshold -Once
+& $script -ServerUrl $ServerUrl -TokenFile $tokenPath -PollSeconds $PollSeconds -OfflinePollSeconds $OfflinePollSeconds -FailThreshold $FailThreshold -Once
 
-$arguments = '-NoProfile -NonInteractive -WindowStyle Hidden -File "{0}" -ServerUrl "{1}" -TokenFile "{2}" -PollSeconds {3} -FailThreshold {4}' -f `
-    $script, $ServerUrl, $tokenPath, $PollSeconds, $FailThreshold
+$arguments = '-NoProfile -NonInteractive -WindowStyle Hidden -File "{0}" -ServerUrl "{1}" -TokenFile "{2}" -PollSeconds {3} -OfflinePollSeconds {4} -FailThreshold {5}' -f `
+    $script, $ServerUrl, $tokenPath, $PollSeconds, $OfflinePollSeconds, $FailThreshold
 $action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument $arguments
 $trigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
 $settings = New-ScheduledTaskSettingsSet `
