@@ -1,0 +1,187 @@
+name: HEXMobile
+options:
+  minimumXcodeGenVersion: 2.46.0
+  bundleIdPrefix: dev.nosa
+  deploymentTarget:
+    iOS: "18.0"
+  xcodeVersion: "2660"
+packages:
+  FluidAudio:
+    url: https://github.com/FluidInference/FluidAudio.git
+    exactVersion: 0.18.5
+    traits: [Diarizer]
+settings:
+  base:
+    SWIFT_VERSION: 6.0
+    SWIFT_EMIT_LOC_STRINGS: YES
+    LOCALIZATION_PREFERS_STRING_CATALOGS: YES
+targets:
+  HEXMobile:
+    type: application
+    platform: iOS
+    sources:
+      - HEXMobile
+      - HEXShared
+      - HEXActivity
+      - path: VendorAssets/AppIcon.icon
+        buildPhase: resources
+    dependencies:
+      - package: FluidAudio
+      - target: HEXKeyboard
+        embed: true
+      - target: HEXWidgets
+        embed: true
+    configFiles:
+      Debug: HEXMobile/Feedback.xcconfig
+      Release: HEXMobile/Feedback.xcconfig
+    info:
+      path: HEXMobile/Info.plist
+      properties:
+        CFBundleDisplayName: Hex
+        BellhopReportKey: $(BELLHOP_REPORT_KEY)
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        CADisableMinimumFrameDurationOnPhone: true
+        CFBundleURLTypes:
+          - CFBundleTypeRole: Editor
+            CFBundleURLName: dev.nosa.hexkeyboard.keyboard-session
+            CFBundleURLSchemes:
+              - hex-dictation
+        CFBundleDocumentTypes:
+          - CFBundleTypeName: Hex words file
+            CFBundleTypeRole: Viewer
+            LSHandlerRank: Owner
+            LSItemContentTypes:
+              - anomaly.hex.words
+        LSSupportsOpeningDocumentsInPlace: false
+        UTExportedTypeDeclarations:
+          - UTTypeIdentifier: anomaly.hex.words
+            UTTypeDescription: Hex words file
+            UTTypeConformsTo:
+              - public.json
+            UTTypeTagSpecification:
+              public.filename-extension:
+                - hexwords
+              public.mime-type:
+                - application/vnd.anomaly.hex-words+json
+        NSMicrophoneUsageDescription: Hex turns what you say into text on this device. Dictation audio never leaves it and is deleted once it's transcribed.
+        NSSpeechRecognitionUsageDescription: Hex uses Apple's on-device speech recognition to turn what you say into text. Nothing you say is sent to a server.
+        NSSupportsLiveActivities: true
+        ITSAppUsesNonExemptEncryption: false
+        UIBackgroundModes:
+          - audio
+        UILaunchScreen:
+          UIColorName: LaunchBackground
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+    settings:
+      base:
+        ASSETCATALOG_COMPILER_ACCENT_COLOR_NAME: AccentColor
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        CODE_SIGN_STYLE: Automatic
+        CODE_SIGN_ENTITLEMENTS: HEXMobile/HEXMobile.entitlements
+        CURRENT_PROJECT_VERSION: 1
+        GENERATE_INFOPLIST_FILE: NO
+        MARKETING_VERSION: 9.0.0
+        TARGETED_DEVICE_FAMILY: "1,2"
+        OTHER_LDFLAGS: $(inherited) -weak_framework FoundationModels
+        OTHER_SWIFT_FLAGS: $(inherited) -Xfrontend -disable-autolink-framework -Xfrontend FoundationModels
+        PRODUCT_BUNDLE_IDENTIFIER: dev.nosa.hexkeyboard
+        PRODUCT_NAME: HEX
+    scheme:
+      gatherCoverageData: false
+      testTargets:
+        - HEXMobileTests
+  HEXKeyboard:
+    type: app-extension
+    platform: iOS
+    sources:
+      - HEXKeyboard
+      - HEXShared
+      - HEXMobile/Localizable.xcstrings
+    dependencies:
+      - package: FluidAudio
+    info:
+      path: HEXKeyboard/Info.plist
+      properties:
+        CFBundleDisplayName: Hex Keyboard
+        NSMicrophoneUsageDescription: Hex turns what you say into text on this device. Audio never leaves it and is deleted once it's transcribed.
+        NSSpeechRecognitionUsageDescription: Hex uses Apple's on-device speech recognition to turn what you say into text. Nothing you say is sent to a server.
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSExtension:
+          NSExtensionAttributes:
+            IsASCIICapable: true
+            PrefersRightToLeft: false
+            PrimaryLanguage: mul
+            RequestsOpenAccess: true
+          NSExtensionPointIdentifier: com.apple.keyboard-service
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).KeyboardViewController
+    settings:
+      base:
+        APPLICATION_EXTENSION_API_ONLY: YES
+        CODE_SIGN_ENTITLEMENTS: HEXKeyboard/HEXKeyboard.entitlements
+        COREML_CODEGEN_LANGUAGE: None
+        CODE_SIGN_STYLE: Automatic
+        CURRENT_PROJECT_VERSION: 1
+        GENERATE_INFOPLIST_FILE: NO
+        MARKETING_VERSION: 9.0.0
+        TARGETED_DEVICE_FAMILY: "1,2"
+        PRODUCT_BUNDLE_IDENTIFIER: dev.nosa.hexkeyboard.keyboard
+        PRODUCT_NAME: HEXKeyboard
+        SKIP_INSTALL: YES
+  HEXWidgets:
+    type: app-extension
+    platform: iOS
+    sources:
+      - HEXWidgets
+      - HEXActivity
+      - HEXShared/HexTheme.swift
+    info:
+      path: HEXWidgets/Info.plist
+      properties:
+        CFBundleDisplayName: Hex
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+    settings:
+      base:
+        APPLICATION_EXTENSION_API_ONLY: YES
+        CODE_SIGN_STYLE: Automatic
+        CURRENT_PROJECT_VERSION: 1
+        GENERATE_INFOPLIST_FILE: NO
+        MARKETING_VERSION: 9.0.0
+        TARGETED_DEVICE_FAMILY: "1,2"
+        PRODUCT_BUNDLE_IDENTIFIER: dev.nosa.hexkeyboard.widgets
+        PRODUCT_NAME: HEXWidgets
+        SKIP_INSTALL: YES
+  HEXMobileTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - HEXMobileTests
+      - path: VendorAssets/fixtures/term-hex-1.wav
+        buildPhase: resources
+      - path: VendorAssets/fixtures/hex-words
+        type: folder
+        buildPhase: resources
+      - path: VendorAssets/fixtures/cleanup-v2-fixtures
+        type: folder
+        buildPhase: resources
+    dependencies:
+      - target: HEXMobile
+    settings:
+      base:
+        BUNDLE_LOADER: $(TEST_HOST)
+        CODE_SIGN_STYLE: Automatic
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: dev.nosa.hexkeyboard.tests
+        TEST_HOST: $(BUILT_PRODUCTS_DIR)/HEX.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/HEX

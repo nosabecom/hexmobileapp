@@ -25,3 +25,8 @@ node_modules/
 training/data/
 training/results/
 *.gguf
+ios/HEXMobile.xcodeproj/
+ios/DerivedData/
+ios/DerivedData-Device/
+ios/dist/
+ios/xcodebuild.log
