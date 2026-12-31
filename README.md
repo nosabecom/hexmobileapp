@@ -101,8 +101,27 @@ uv sync --python 3.12 --frozen
 
 The installed transcribe.cpp native wheel includes Vulkan support. The server
 creates `.server-token` on first launch. Keep that private. Enter its value in the
-app's server token field. Audio stays in memory; transcripts are not logged by the
-HTTP layer. Native engine diagnostics may report model names and buffer sizes.
+app's server token field. Audio stays in memory; by default transcripts are not
+logged. Native engine diagnostics may report model names and buffer sizes.
+
+### Optional fine-tuning corpus logging (off by default)
+
+If you want to collect your own private dataset of transcriptions and
+post-dictation corrections for fine-tuning `hex-cleanup-qwen`, corpus logging is
+available as an explicit opt-in:
+
+- **Server**: pass `--corpus-log` (or set `HEX_CORPUS_LOG=1`) to append private
+  monthly JSONL logs under `server/logs/` (`0600` on POSIX, gitignored) and enable
+  authenticated `POST /logs/events`, `GET /logs/stats`, and `GET /logs/export`.
+- **Android**: enable **Log transcripts & edits for fine-tuning** in Hex Mobile
+  (off by default) to log post-insertion edits, manual history corrections, and
+  offline transcripts to your private server. Password fields are never logged.
+- **NewEra desktop**: pass `-SyncHistory` to `scripts/sync-newera.ps1` /
+  `scripts/install-newera-sync.ps1`, and optionally run
+  `scripts/install-newera-corrections.ps1` for best-effort post-paste edit
+  capture in non-password fields.
+- **Export**: run `python3 training/import_logs.py` to correlate raw ASR,
+  cleanups, guardrail rejections, and user edits into reviewable training pairs.
 
 The server listens **only on loopback**. Inspect existing Serve routes before
 choosing an unused HTTPS port:

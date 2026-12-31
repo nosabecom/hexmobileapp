@@ -1,7 +1,8 @@
 param(
     [Parameter(Mandatory)][string]$ServerUrl,
     [Parameter(Mandatory)][string]$TokenFile,
-    [Parameter(Mandatory)][string]$SettingsPath
+    [Parameter(Mandatory)][string]$SettingsPath,
+    [switch]$SyncHistory
 )
 
 $ErrorActionPreference = 'Stop'
@@ -13,10 +14,15 @@ foreach ($value in @($script, $ServerUrl, $tokenPath, $desktopPath)) {
     if ($value -match '["\r\n]') { throw 'Paths and URL must not contain quotes or line breaks.' }
 }
 # Verify the actual export before registering an automatic task.
-& $script -ServerUrl $ServerUrl -TokenFile $tokenPath -SettingsPath $desktopPath
+if ($SyncHistory) {
+    & $script -ServerUrl $ServerUrl -TokenFile $tokenPath -SettingsPath $desktopPath -SyncHistory
+} else {
+    & $script -ServerUrl $ServerUrl -TokenFile $tokenPath -SettingsPath $desktopPath
+}
 if ($LASTEXITCODE -and $LASTEXITCODE -ne 0) { throw 'Initial sync failed.' }
-$arguments = '-NoProfile -NonInteractive -WindowStyle Hidden -File "{0}" -ServerUrl "{1}" -TokenFile "{2}" -SettingsPath "{3}"' -f `
-    $script, $ServerUrl, $tokenPath, $desktopPath
+$extraFlags = if ($SyncHistory) { ' -SyncHistory' } else { '' }
+$arguments = '-NoProfile -NonInteractive -WindowStyle Hidden -File "{0}" -ServerUrl "{1}" -TokenFile "{2}" -SettingsPath "{3}"{4}' -f `
+    $script, $ServerUrl, $tokenPath, $desktopPath, $extraFlags
 $action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument $arguments
 $trigger = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 1)
 $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries `

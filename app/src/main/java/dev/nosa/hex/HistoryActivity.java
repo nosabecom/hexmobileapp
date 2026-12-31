@@ -214,6 +214,7 @@ public class HistoryActivity extends SettingsScreen {
     java.util.ArrayList<String> list = new java.util.ArrayList<>();
     list.add("Copy");
     list.add("Share");
+    list.add("Correct for fine-tune");
     if (!entry.original().isBlank() && !Prefs.endpoint(this).isBlank()) {
       list.add("Retry AI cleanup");
     }
@@ -231,6 +232,7 @@ public class HistoryActivity extends SettingsScreen {
             }
             case "Share" -> startActivity(Intent.createChooser(new Intent(Intent.ACTION_SEND)
                 .setType("text/plain").putExtra(Intent.EXTRA_TEXT, entry.text()), "Share transcript"));
+            case "Correct for fine-tune" -> showCorrectionDialog(entry);
             case "Retry AI cleanup" -> {
               Toast.makeText(this, "Retrying AI cleanup…", Toast.LENGTH_SHORT).show();
               runRetryForEntry(new TranscriptHistory.Entry[] {entry}, null, null, null, null);
@@ -251,6 +253,53 @@ public class HistoryActivity extends SettingsScreen {
                 }).show();
           }
         }).setNegativeButton("Close", null).show();
+  }
+
+  private void showCorrectionDialog(TranscriptHistory.Entry entry) {
+    EditText input = new EditText(this);
+    input.setText(entry.text());
+    input.setSelection(input.getText().length());
+    input.setTextSize(16);
+    input.setMinLines(3);
+    int pad = dp(16);
+    LinearLayout wrap = new LinearLayout(this);
+    wrap.setOrientation(LinearLayout.VERTICAL);
+    wrap.setPadding(pad, pad / 2, pad, pad / 2);
+    wrap.addView(input);
+    new AlertDialog.Builder(this)
+        .setTitle("Log correction for fine-tune")
+        .setMessage("Edit what this should have been. Hex saves it and sends the correction to Godseye.")
+        .setView(wrap)
+        .setNegativeButton("Cancel", null)
+        .setPositiveButton(
+            "Save & log",
+            (d, w) -> {
+              String corrected = input.getText().toString().trim();
+              if (corrected.isEmpty() || corrected.equals(entry.text().trim())) {
+                Toast.makeText(this, "No changes made.", Toast.LENGTH_SHORT).show();
+                return;
+              }
+              try {
+                history.update(entry.id(), corrected, entry.mode() + " · Corrected", entry.error());
+              } catch (android.database.SQLException ignored) {
+              }
+              TrainingLogger.logCorrection(
+                  this,
+                  "",
+                  entry.id(),
+                  "",
+                  "manual_history_edit",
+                  entry.original(),
+                  entry.text(),
+                  corrected,
+                  "",
+                  "",
+                  0L,
+                  CorrectionTracker.similarity(entry.text(), corrected));
+              refresh();
+              Toast.makeText(this, "Correction logged for fine-tuning.", Toast.LENGTH_SHORT).show();
+            })
+        .show();
   }
 
   private void storageError() {

@@ -57,4 +57,8 @@ final class Prefs {
   static boolean contextAware(Context c) {
     return get(c).getBoolean("postprocessContext", true);
   }
+
+  static boolean trainingLogEnabled(Context c) {
+    return get(c).getBoolean("trainingLogEnabled", false);
+  }
 }

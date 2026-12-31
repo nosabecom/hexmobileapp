@@ -36,6 +36,22 @@ public class BubbleService extends AccessibilityService {
   private String bubbleState = "idle";
   private Runnable hold;
   private Runnable settleCollapse;
+  private CorrectionTracker.Session correctionSession;
+  private AccessibilityNodeInfo watchedNode;
+  private long watchedInputGeneration = -1L;
+  private final Runnable correctionSettle = this::finalizeCorrectionWatch;
+  private final Runnable correctionExpiry = this::finalizeCorrectionWatch;
+  private final Runnable correctionPoll =
+      new Runnable() {
+        @Override
+        public void run() {
+          if (correctionSession == null || correctionSession.isFinished()) return;
+          checkWatchedField();
+          if (correctionSession != null && !correctionSession.isFinished()) {
+            handler.postDelayed(this, 1500L);
+          }
+        }
+      };
   private final SharedPreferences.OnSharedPreferenceChangeListener appearanceListener =
       (prefs, key) -> {
         if ("bubbleSize".equals(key) || "bubbleTransparency".equals(key)
@@ -46,6 +62,7 @@ public class BubbleService extends AccessibilityService {
       new BroadcastReceiver() {
         @Override
         public void onReceive(Context c, Intent i) {
+          finalizeCorrectionWatch();
           cancel();
           hide();
         }
@@ -101,7 +118,22 @@ public class BubbleService extends AccessibilityService {
 
   @Override
   public void onAccessibilityEvent(AccessibilityEvent e) {
+    if (correctionSession != null && !correctionSession.isFinished()) {
+      int type = e == null ? 0 : e.getEventType();
+      if (type == AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED
+          || type == AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED
+          || type == AccessibilityEvent.TYPE_VIEW_FOCUSED
+          || type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
+          || type == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED) {
+        checkWatchedField();
+      }
+    }
     scheduleRefresh();
+  }
+
+  String currentForegroundPackage() {
+    String pkg = foregroundAppPackage();
+    return pkg == null ? "" : pkg;
   }
 
   private AccessibilityNodeInfo resolveFocused(AccessibilityNodeInfo node) {
@@ -465,6 +497,7 @@ public class BubbleService extends AccessibilityService {
   }
 
   private boolean captureTarget(boolean newRecording) {
+    finalizeCorrectionWatch();
     AccessibilityNodeInfo node = focused();
     if (eligible(node)) {
       if (newRecording) clearRecording();
@@ -595,8 +628,17 @@ public class BubbleService extends AccessibilityService {
   }
 
   void deliver(String transcript) {
+    deliver(transcript, "", "", -1L);
+  }
+
+  void deliver(String transcript, String rawOriginal, String transcriptionId, long historyId) {
     if (!busy) return;
     boolean inserted = false;
+    AccessibilityNodeInfo watchNode = null;
+    long watchInputGen = -1L;
+    String watchPrefix = "";
+    String watchSuffix = "";
+    String watchPkg = "";
     AccessibilityNodeInfo current = focused();
     if (transcript != null && !transcript.isBlank()) {
       if (target != null
@@ -606,14 +648,53 @@ public class BubbleService extends AccessibilityService {
           && Objects.equals(original, fieldText(current))
           && selection(current, true) == start
           && selection(current, false) == end) {
-        inserted = (validSelection(original, replaceStart, replaceEnd)
-            ? insertAtSelection(current, replaceStart, replaceEnd, transcript)
-            : insertWithInput(current, inputSnapshot, transcript)) == Insertion.CONFIRMED;
+        if (validSelection(original, replaceStart, replaceEnd)) {
+          int a = Math.min(replaceStart, replaceEnd);
+          int b = Math.max(replaceStart, replaceEnd);
+          watchPrefix = original.substring(0, a);
+          watchSuffix = original.substring(b);
+          inserted =
+              insertAtSelection(current, replaceStart, replaceEnd, transcript)
+                  == Insertion.CONFIRMED;
+          if (inserted) {
+            watchNode = AccessibilityNodeInfo.obtain(current);
+            watchPkg = current.getPackageName() == null ? "" : current.getPackageName().toString();
+          }
+        } else {
+          if (Build.VERSION.SDK_INT >= 33 && inputSnapshot != null && inputSnapshot.text() != null) {
+            String full = inputSnapshot.text().getText().toString();
+            int a = Math.max(0, Math.min(full.length(), Math.min(inputSnapshot.text().getSelectionStart(), inputSnapshot.text().getSelectionEnd())));
+            int b = Math.max(0, Math.min(full.length(), Math.max(inputSnapshot.text().getSelectionStart(), inputSnapshot.text().getSelectionEnd())));
+            watchPrefix = full.substring(0, a);
+            watchSuffix = full.substring(b);
+            watchInputGen = inputSnapshot.generation();
+          }
+          Insertion ins = insertWithInput(current, inputSnapshot, transcript);
+          inserted = ins == Insertion.CONFIRMED;
+          if (ins != Insertion.REJECTED) {
+            watchNode = AccessibilityNodeInfo.obtain(current);
+            watchPkg = current.getPackageName() == null ? "" : current.getPackageName().toString();
+          }
+        }
       } else if (target == null
           && inputSnapshot != null
           && !isBlockedNode(current)
           && hasEligibleInput()) {
-        inserted = insertWithInput(null, inputSnapshot, transcript) == Insertion.CONFIRMED;
+        if (Build.VERSION.SDK_INT >= 33 && inputSnapshot.text() != null) {
+          String full = inputSnapshot.text().getText().toString();
+          int a = Math.max(0, Math.min(full.length(), Math.min(inputSnapshot.text().getSelectionStart(), inputSnapshot.text().getSelectionEnd())));
+          int b = Math.max(0, Math.min(full.length(), Math.max(inputSnapshot.text().getSelectionStart(), inputSnapshot.text().getSelectionEnd())));
+          watchPrefix = full.substring(0, a);
+          watchSuffix = full.substring(b);
+          watchInputGen = inputSnapshot.generation();
+        }
+        Insertion ins = insertWithInput(null, inputSnapshot, transcript);
+        inserted = ins == Insertion.CONFIRMED;
+        if (ins != Insertion.REJECTED && watchInputGen >= 0) {
+          watchPkg = currentForegroundPackage();
+        } else {
+          watchInputGen = -1L;
+        }
       }
     }
     // Retry is only offered when transcription actually fails; clear retained audio once delivered.
@@ -626,7 +707,158 @@ public class BubbleService extends AccessibilityService {
       MainActivity.pendingTranscript = inserted ? null : transcript;
       if (!inserted) message("Transcript saved. Focus a text field, then hold Hex to paste it.");
     }
+    if (hadTranscript && (watchNode != null || watchInputGen >= 0) && Prefs.trainingLogEnabled(this)) {
+      startCorrectionWatch(
+          watchNode,
+          watchInputGen,
+          transcriptionId,
+          historyId,
+          watchPkg,
+          rawOriginal,
+          transcript,
+          watchPrefix,
+          watchSuffix);
+    } else if (watchNode != null) {
+      watchNode.recycle();
+    }
     reset(hadTranscript ? "done" : "✦");
+  }
+
+  private void startCorrectionWatch(
+      AccessibilityNodeInfo node,
+      long inputGen,
+      String transcriptionId,
+      long historyId,
+      String appPackage,
+      String rawOriginal,
+      String insertedText,
+      String prefix,
+      String suffix) {
+    finalizeCorrectionWatch();
+    if (node != null && isBlockedNode(node)) {
+      node.recycle();
+      return;
+    }
+    watchedNode = node;
+    watchedInputGeneration = inputGen;
+    correctionSession =
+        new CorrectionTracker.Session(
+            transcriptionId,
+            historyId,
+            appPackage,
+            rawOriginal,
+            insertedText,
+            prefix,
+            suffix,
+            SystemClock.elapsedRealtime());
+    handler.postDelayed(correctionExpiry, CorrectionTracker.MAX_WATCH_MS);
+    if (watchedInputGeneration >= 0) {
+      handler.postDelayed(correctionPoll, 1500L);
+    }
+  }
+
+  private void checkWatchedField() {
+    if (correctionSession == null || correctionSession.isFinished()) return;
+    long now = SystemClock.elapsedRealtime();
+    String currentText = null;
+    boolean fieldLost = false;
+
+    if (watchedNode != null) {
+      if (!watchedNode.refresh() || isBlockedNode(watchedNode)) {
+        fieldLost = true;
+      } else if (!watchedNode.isFocused()) {
+        // Still read its final text before finalizing on focus loss.
+        currentText = fieldText(watchedNode);
+        fieldLost = true;
+      } else {
+        currentText = fieldText(watchedNode);
+      }
+    } else if (Build.VERSION.SDK_INT >= 33
+        && watchedInputGeneration >= 0
+        && getInputMethod() instanceof EditorInput input) {
+      currentText = input.readTextForGeneration(watchedInputGeneration);
+      if (currentText == null) {
+        fieldLost = true;
+      }
+    } else {
+      fieldLost = true;
+    }
+
+    if (currentText != null) {
+      boolean hadCandidate = correctionSession.hasCandidate();
+      CorrectionTracker.Correction immediate =
+          correctionSession.observeFieldText(currentText, now);
+      if (immediate != null) {
+        emitCorrectionAndClear(immediate);
+        return;
+      }
+      if (correctionSession.hasCandidate()) {
+        handler.removeCallbacks(correctionSettle);
+        handler.postDelayed(correctionSettle, CorrectionTracker.SETTLE_DELAY_MS);
+      } else if (hadCandidate) {
+        handler.removeCallbacks(correctionSettle);
+      }
+    }
+
+    if (fieldLost) {
+      finalizeCorrectionWatch();
+    }
+  }
+
+  private void finalizeCorrectionWatch() {
+    handler.removeCallbacks(correctionSettle);
+    handler.removeCallbacks(correctionExpiry);
+    handler.removeCallbacks(correctionPoll);
+    if (correctionSession != null) {
+      CorrectionTracker.Correction corr =
+          correctionSession.finish(SystemClock.elapsedRealtime());
+      correctionSession = null;
+      if (corr != null) {
+        TrainingLogger.logCorrection(
+            this,
+            corr.transcriptionId(),
+            corr.historyId(),
+            corr.appPackage(),
+            "auto_edit",
+            corr.rawText(),
+            corr.insertedText(),
+            corr.correctedText(),
+            corr.before(),
+            corr.after(),
+            corr.editDelayMs(),
+            corr.similarity());
+      }
+    }
+    if (watchedNode != null) {
+      watchedNode.recycle();
+      watchedNode = null;
+    }
+    watchedInputGeneration = -1L;
+  }
+
+  private void emitCorrectionAndClear(CorrectionTracker.Correction corr) {
+    handler.removeCallbacks(correctionSettle);
+    handler.removeCallbacks(correctionExpiry);
+    handler.removeCallbacks(correctionPoll);
+    correctionSession = null;
+    if (watchedNode != null) {
+      watchedNode.recycle();
+      watchedNode = null;
+    }
+    watchedInputGeneration = -1L;
+    TrainingLogger.logCorrection(
+        this,
+        corr.transcriptionId(),
+        corr.historyId(),
+        corr.appPackage(),
+        "auto_edit",
+        corr.rawText(),
+        corr.insertedText(),
+        corr.correctedText(),
+        corr.before(),
+        corr.after(),
+        corr.editDelayMs(),
+        corr.similarity());
   }
 
   enum Insertion {
@@ -771,12 +1003,14 @@ public class BubbleService extends AccessibilityService {
 
   @Override
   public void onInterrupt() {
+    finalizeCorrectionWatch();
     cancel();
     hide();
   }
 
   @Override
   public void onDestroy() {
+    finalizeCorrectionWatch();
     Prefs.get(this).unregisterOnSharedPreferenceChangeListener(appearanceListener);
     unregisterReceiver(screenOff);
     refreshScheduler.clear();

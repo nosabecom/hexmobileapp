@@ -8,7 +8,17 @@ import org.json.JSONObject;
 
 final class RemoteTranscriber {
   record TranscriptResult(
-      String text, String rawText, boolean postprocessed, String backend, String error) {}
+      String text,
+      String rawText,
+      boolean postprocessed,
+      String backend,
+      String error,
+      String transcriptionId) {
+    TranscriptResult(
+        String text, String rawText, boolean postprocessed, String backend, String error) {
+      this(text, rawText, postprocessed, backend, error, "");
+    }
+  }
 
   private static boolean preparing;
   private static long lastPrepare;
@@ -65,6 +75,7 @@ final class RemoteTranscriber {
     conn.setConnectTimeout(10000);
     conn.setReadTimeout(90000);
     conn.setRequestProperty("Authorization", "Bearer " + Prefs.token(c));
+    conn.setRequestProperty("X-Hex-Client", "android-hex-mobile");
     return conn;
   }
 
@@ -190,6 +201,23 @@ final class RemoteTranscriber {
     }
   }
 
+  static void uploadLogEvents(Context c, String jsonBody) throws Exception {
+    HttpURLConnection conn = connect(c, "/logs/events");
+    try {
+      byte[] body = jsonBody.getBytes(StandardCharsets.UTF_8);
+      conn.setRequestMethod("POST");
+      conn.setDoOutput(true);
+      conn.setRequestProperty("Content-Type", "application/json");
+      conn.setFixedLengthStreamingMode(body.length);
+      try (OutputStream out = conn.getOutputStream()) {
+        out.write(body);
+      }
+      read(conn);
+    } finally {
+      conn.disconnect();
+    }
+  }
+
   static String transcribe(Context c, byte[] wav) throws Exception {
     return transcribe(c, wav, Prefs.get(c).getString("model", "parakeet_unified_en"));
   }
@@ -253,7 +281,8 @@ final class RemoteTranscriber {
       String backend = response.optString("postprocess_backend", "");
       String error = response.isNull("postprocess_error") ? null : response.optString("postprocess_error", null);
       if (error != null && error.isBlank()) error = null;
-      return new TranscriptResult(text, raw, postprocessed, backend, error);
+      String transcriptionId = response.optString("transcription_id", "");
+      return new TranscriptResult(text, raw, postprocessed, backend, error, transcriptionId);
     } finally {
       conn.disconnect();
     }

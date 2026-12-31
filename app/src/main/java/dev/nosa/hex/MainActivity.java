@@ -178,6 +178,23 @@ public class MainActivity extends HexActivity {
             + " power button.",
         14,
         0xffb3adb9);
+    label("FINE-TUNING LOGS (OPTIONAL)", 12, 0xffb3adb9);
+    Switch trainingLogs = new Switch(this);
+    trainingLogs.setText("Log transcripts & edits for fine-tuning");
+    trainingLogs.setTextColor(Color.WHITE);
+    trainingLogs.setChecked(Prefs.trainingLogEnabled(this));
+    column.addView(trainingLogs);
+    trainingLogs.setOnCheckedChangeListener(
+        (b, enabled) -> {
+          Prefs.get(this).edit().putBoolean("trainingLogEnabled", enabled).apply();
+          if (enabled) TrainingLogger.flushInBackground(this, true);
+        });
+    label(
+        "Off by default. When enabled, sends post-dictation corrections and offline transcripts to"
+            + " your private Godseye server (requires --corpus-log on the server) so future"
+            + " cleanup fine-tunes learn from your edits. Password fields are never logged.",
+        14,
+        0xffb3adb9);
     label("TRANSCRIPTION", 12, 0xffb3adb9);
     local = new Switch(this);
     local.setText("On this phone · offline");
@@ -264,6 +281,7 @@ public class MainActivity extends HexActivity {
   public void onResume() {
     super.onResume();
     Customizations.syncInBackground(this);
+    TrainingLogger.flushInBackground(this);
     if (local != null) local.setChecked(Prefs.local(this));
     if (status != null)
       status.setText(

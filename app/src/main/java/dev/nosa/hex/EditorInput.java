@@ -99,6 +99,22 @@ final class EditorInput extends InputMethod {
     return new String[] {before, after};
   }
 
+  String readTextForGeneration(long expectedGeneration) {
+    if (expectedGeneration != generation || !getCurrentInputStarted()) return null;
+    EditorInfo info = getCurrentInputEditorInfo();
+    if (info == null || EditorFocus.isPasswordInputType(info.inputType)) return null;
+    AccessibilityInputConnection connection = getCurrentInputConnection();
+    if (connection == null) return null;
+    SurroundingText st = connection.getSurroundingText(CONTEXT, CONTEXT, 0);
+    return st == null || st.getText() == null ? null : st.getText().toString();
+  }
+
+  String currentPackageForGeneration(long expectedGeneration) {
+    if (expectedGeneration != generation || !getCurrentInputStarted()) return null;
+    EditorInfo info = getCurrentInputEditorInfo();
+    return info == null || info.packageName == null ? "" : info.packageName;
+  }
+
   private static boolean sameText(SurroundingText a, SurroundingText b) {
     return a.getOffset() == b.getOffset() && a.getSelectionStart() == b.getSelectionStart()
         && a.getSelectionEnd() == b.getSelectionEnd()

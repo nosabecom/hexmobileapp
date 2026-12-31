@@ -243,7 +243,8 @@ public class DictationService extends Service implements RecognitionListener {
       Customizations.Result processed,
       String historyMode,
       String fallbackNote,
-      String cleanupError) {}
+      String cleanupError,
+      String transcriptionId) {}
 
   private static PipelineOutput runPipeline(
       Context context,
@@ -280,7 +281,14 @@ public class DictationService extends Service implements RecognitionListener {
     if (usedAi) mode += cleanupError.isEmpty() ? " · AI" : " · AI (partial)";
     else if (usedBasic) mode += " · Cleaned";
     String note = TranscriptCleaner.formatFallbackNote(cleanupError, usedAi);
-    return new PipelineOutput(raw, finalText, processed, mode, note, cleanupError);
+    return new PipelineOutput(
+        raw,
+        finalText,
+        processed,
+        mode,
+        note,
+        cleanupError,
+        result.transcriptionId() == null ? "" : result.transcriptionId());
   }
 
   /** Re-run AI cleanup on a saved raw transcript via Godseye's /postprocess endpoint. */
@@ -440,7 +448,19 @@ public class DictationService extends Service implements RecognitionListener {
         "Custom transformations could not run. Kept your words; check NewEra sync and Android System WebView.",
         android.widget.Toast.LENGTH_LONG).show();
     if (output.finalText().isBlank()) owner.fail("Cleanup or customizations removed all text. Check the original in transcript history.", false);
-    else owner.deliver(output.finalText());
+    else owner.deliver(output.finalText(), output.rawOriginal(), output.transcriptionId(), historyId);
+    if ("On-device".equals(engine)) {
+      TrainingLogger.logOfflineTranscription(
+          context,
+          historyId,
+          output.rawOriginal(),
+          output.finalText(),
+          output.historyMode(),
+          engine,
+          owner.currentForegroundPackage());
+    } else {
+      TrainingLogger.flushInBackground(context);
+    }
   }
 
   private void fail(String message) {

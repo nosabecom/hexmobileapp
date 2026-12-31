@@ -15,9 +15,12 @@ import socket
 import struct
 import threading
 import time
+from urllib.parse import parse_qs, urlsplit
+import uuid
 import warnings
 import wave
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from corpus_log import CorpusLogger, MAX_INGEST_BYTES
 from customizations import CustomizationStore, MAX_SETTINGS_BYTES
 from postprocess import PostProcessor, MAX_CONFIG_BYTES, MAX_POSTPROCESS_TEXT_BYTES
 
@@ -167,8 +170,35 @@ def _resolve_openai_model(requested_model, store, default_model):
     return store.loaded or store.preferred(default_model)
 
 
-def make_server(host, port, token, transcribe, model_name, store=None, customizations=None, postprocessor=None):
+def wav_duration_ms(data):
+    try:
+        with wave.open(io.BytesIO(data)) as audio:
+            rate = audio.getframerate() or 16000
+            return round((audio.getnframes() / rate) * 1000)
+    except (wave.Error, EOFError, ZeroDivisionError):
+        return max(0, round((len(data) - 44) / 32.0))
+
+
+def make_server(
+    host,
+    port,
+    token,
+    transcribe,
+    model_name,
+    store=None,
+    customizations=None,
+    postprocessor=None,
+    corpus_logger=None,
+):
     gate = threading.Lock()
+
+    def _safe_log(event_type, fields):
+        if corpus_logger is None or not corpus_logger.enabled:
+            return
+        try:
+            corpus_logger.log_server_event(event_type, fields)
+        except Exception:
+            logging.exception('Corpus logging failed')
 
     class Handler(BaseHTTPRequestHandler):
         protocol_version = 'HTTP/1.1'
@@ -178,26 +208,32 @@ def make_server(host, port, token, transcribe, model_name, store=None, customiza
             self.connection.settimeout(15)
 
         def log_message(self, *_):
-            pass  # No transcripts, authorization headers or request details in logs.
+            pass  # No transcripts, authorization headers or request details in stdout/stderr logs.
 
-        def reply(self, status, payload):
+        def reply(self, status, payload, extra_headers=None):
             data = json.dumps(payload).encode()
             self.send_response(status)
             self.send_header('Content-Type', 'application/json')
             self.send_header('Content-Length', str(len(data)))
             self.send_header('Cache-Control', 'no-store')
+            if extra_headers:
+                for hk, hv in extra_headers.items():
+                    self.send_header(hk, str(hv))
             self.end_headers()
             try:
                 self.wfile.write(data)
             except (BrokenPipeError, ConnectionResetError):
                 pass
 
-        def reply_text(self, status, text):
+        def reply_text(self, status, text, content_type='text/plain; charset=utf-8', extra_headers=None):
             data = (text or '').encode('utf-8')
             self.send_response(status)
-            self.send_header('Content-Type', 'text/plain; charset=utf-8')
+            self.send_header('Content-Type', content_type)
             self.send_header('Content-Length', str(len(data)))
             self.send_header('Cache-Control', 'no-store')
+            if extra_headers:
+                for hk, hv in extra_headers.items():
+                    self.send_header(hk, str(hv))
             self.end_headers()
             try:
                 self.wfile.write(data)
@@ -235,19 +271,37 @@ def make_server(host, port, token, transcribe, model_name, store=None, customiza
         def do_GET(self):
             if not self.authorized():
                 return
-            if self.path == '/customizations' and customizations is not None:
+            parsed = urlsplit(self.path)
+            path = parsed.path
+            if path == '/customizations' and customizations is not None:
                 try:
                     return self.reply(200, customizations.snapshot())
                 except (OSError, ValueError):
                     return self.reply(503, {'error': 'Customizations unavailable'})
-            if self.path == '/postprocess' and postprocessor is not None:
+            if path == '/postprocess' and postprocessor is not None:
                 return self.reply(200, postprocessor.public_config(detect_ollama=True))
-            if self.path == '/models' and store is not None:
+            if path == '/models' and store is not None:
                 return self.reply(200, {'models': store.catalog()})
-            if self.path != '/health':
+            if path == '/logs/stats' and corpus_logger is not None:
+                return self.reply(200, corpus_logger.stats())
+            if path == '/logs/export' and corpus_logger is not None:
+                qs = parse_qs(parsed.query)
+                since = (qs.get('since') or [None])[0]
+                event_type = (qs.get('type') or [None])[0]
+                limit_raw = (qs.get('limit') or [None])[0]
+                limit = None
+                if limit_raw is not None:
+                    try:
+                        limit = max(1, min(100000, int(limit_raw)))
+                    except ValueError:
+                        return self.reply(400, {'error': 'Invalid limit'})
+                body = corpus_logger.export_ndjson(since=since, event_type=event_type, limit=limit)
+                return self.reply_text(200, body, content_type='application/x-ndjson; charset=utf-8')
+            if path != '/health':
                 return self.reply(404, {'error': 'Not found'})
             payload = {'model': store.loaded if store else model_name,
-                       'ready': store.loaded is not None if store else True}
+                       'ready': store.loaded is not None if store else True,
+                       'corpus_logging': bool(corpus_logger and corpus_logger.enabled)}
             if postprocessor is not None:
                 cfg = postprocessor.public_config(detect_ollama=False)
                 payload['postprocess_provider'] = cfg['provider']
@@ -297,6 +351,19 @@ def make_server(host, port, token, transcribe, model_name, store=None, customiza
         def do_POST(self):
             if not self.authorized():
                 return
+            if self.path == '/logs/events' and corpus_logger is not None:
+                self.close_connection = True
+                try:
+                    data = self.read_json(MAX_INGEST_BYTES)
+                    if data is None:
+                        return
+                    return self.reply(200, corpus_logger.ingest_client_events(data))
+                except (ValueError, UnicodeError) as error:
+                    return self.reply(400, {'error': str(error) or 'Invalid log event payload'})
+                except (TimeoutError, ConnectionError):
+                    return self.reply(408, {'error': 'Upload timed out'})
+                except OSError:
+                    return self.reply(503, {'error': 'Could not save log events'})
             if self.path == '/postprocess/pull' and postprocessor is not None:
                 self.close_connection = True
                 try:
@@ -328,12 +395,28 @@ def make_server(host, port, token, transcribe, model_name, store=None, customiza
                             vocabulary = customizations.snapshot().get('vocabulary')
                         except (OSError, ValueError):
                             pass
-                    return self.reply(
-                        200,
-                        postprocessor.clean(
-                            data['text'], vocabulary=vocabulary, style=style, before=before[:256], after=after[:256]
-                        ),
+                    res = postprocessor.clean(
+                        data['text'], vocabulary=vocabulary, style=style, before=before[:256], after=after[:256]
                     )
+                    if data['text'].strip():
+                        _safe_log('postprocess_retry', {
+                            'endpoint': '/postprocess',
+                            'source': (self.headers.get('X-Hex-Client') or 'client').strip()[:64],
+                            'raw_text': data['text'],
+                            'cleaned_text': res['text'],
+                            'postprocessed': res['postprocessed'],
+                            'backend': res['backend'],
+                            'cleanup_model': res.get('model'),
+                            'cleanup_style': res.get('style'),
+                            'vocab_selected': res.get('vocab_selected') or None,
+                            'custom_instructions': res.get('custom_instructions') or None,
+                            'before': before[:160] or None,
+                            'after': after[:160] or None,
+                            'postprocess_ms': res['postprocess_ms'],
+                            'error': res['error'],
+                            'llm_rejected_output': res.get('rejected_output'),
+                        })
+                    return self.reply(200, res)
                 except (ValueError, UnicodeError):
                     return self.reply(400, {'error': 'Invalid JSON request'})
                 except (TimeoutError, ConnectionError):
@@ -392,6 +475,7 @@ def make_server(host, port, token, transcribe, model_name, store=None, customiza
                 if len(data) != length:
                     return self.reply(400, {'error': 'Incomplete request'})
                 rms = validate_wav(data)
+                audio_ms = wav_duration_ms(data)
                 model_id = self.headers.get('X-Hex-Model', model_name)
                 transcript_style = self.headers.get('X-Hex-Transcript-Style')
                 language = self.headers.get('X-Hex-Language')
@@ -408,6 +492,8 @@ def make_server(host, port, token, transcribe, model_name, store=None, customiza
                 text = raw_text
                 postprocess_flag = self.headers.get('X-Hex-Postprocess', '').strip().lower() in ('1', 'true', 'yes')
                 postprocess_result = None
+                before = ''
+                after = ''
                 if postprocess_flag and postprocessor is not None and raw_text:
                     style = self.headers.get('X-Hex-Postprocess-Style', '').strip().lower() or None
                     before = _decode_context_header(self.headers.get('X-Hex-Context-Before'))
@@ -417,7 +503,9 @@ def make_server(host, port, token, transcribe, model_name, store=None, customiza
                         raw_text, vocabulary=vocabulary, style=style, before=before, after=after
                     )
                     text = postprocess_result['text']
-                payload = {'text': text, 'server_ms': round((time.perf_counter()-started)*1000)}
+                server_ms = round((time.perf_counter()-started)*1000)
+                transcription_id = uuid.uuid4().hex
+                payload = {'text': text, 'server_ms': server_ms, 'transcription_id': transcription_id}
                 if postprocess_result is not None:
                     payload['raw_text'] = raw_text
                     payload['postprocessed'] = postprocess_result['postprocessed']
@@ -425,10 +513,35 @@ def make_server(host, port, token, transcribe, model_name, store=None, customiza
                     payload['postprocess_ms'] = postprocess_result['postprocess_ms']
                     if postprocess_result['error']:
                         payload['postprocess_error'] = postprocess_result['error']
+                if raw_text:
+                    _safe_log('transcription', {
+                        'transcription_id': transcription_id,
+                        'endpoint': '/transcribe',
+                        'source': (self.headers.get('X-Hex-Client') or 'android-hex-mobile').strip()[:64],
+                        'asr_model': model_id,
+                        'transcript_style': transcript_style,
+                        'language': language,
+                        'audio_ms': audio_ms,
+                        'rms': round(rms, 4),
+                        'raw_text': raw_text,
+                        'cleaned_text': text,
+                        'postprocessed': bool(postprocess_result and postprocess_result['postprocessed']),
+                        'backend': postprocess_result['backend'] if postprocess_result else 'none',
+                        'cleanup_model': postprocess_result.get('model') if postprocess_result else None,
+                        'cleanup_style': postprocess_result.get('style') if postprocess_result else None,
+                        'vocab_selected': (postprocess_result.get('vocab_selected') or None) if postprocess_result else None,
+                        'custom_instructions': (postprocess_result.get('custom_instructions') or None) if postprocess_result else None,
+                        'before': before[:160] or None,
+                        'after': after[:160] or None,
+                        'postprocess_ms': postprocess_result['postprocess_ms'] if postprocess_result else 0,
+                        'server_ms': server_ms,
+                        'error': postprocess_result['error'] if postprocess_result else None,
+                        'llm_rejected_output': postprocess_result.get('rejected_output') if postprocess_result else None,
+                    })
                 client_rev = self.headers.get('X-Hex-Customizations-Revision', '').strip()
                 if cust_snapshot is not None and (not client_rev or cust_snapshot.get('revision') != client_rev):
                     payload['customizations'] = cust_snapshot
-                self.reply(200, payload)
+                self.reply(200, payload, extra_headers={'X-Hex-Transcription-Id': transcription_id})
             except ValueError as error:
                 self.reply(400, {'error': str(error)})
             except (TimeoutError, ConnectionError):
@@ -460,6 +573,7 @@ def make_server(host, port, token, transcribe, model_name, store=None, customiza
                 self.close_connection = True
                 return self.reply(429, {'error': 'Already transcribing; try again'})
             try:
+                started = time.perf_counter()
                 body = self.rfile.read(length)
                 if len(body) != length:
                     return self.reply(400, {'error': 'Incomplete request'})
@@ -468,6 +582,7 @@ def make_server(host, port, token, transcribe, model_name, store=None, customiza
                 if not audio_data:
                     return self.reply(400, {'error': 'Missing file field'})
                 rms = validate_wav(audio_data, max_seconds=MAX_OPENAI_SECONDS)
+                audio_ms = wav_duration_ms(audio_data)
                 resolved_model = _resolve_openai_model(fields.get('model'), store, model_name)
                 transcript_style = (
                     fields.get('transcript_style') or self.headers.get('X-Hex-Transcript-Style') or ''
@@ -486,6 +601,10 @@ def make_server(host, port, token, transcribe, model_name, store=None, customiza
                 postprocess_enabled = (
                     True if raw_pp is None else raw_pp.strip().lower() not in ('0', 'false', 'no', 'off')
                 )
+                before = ''
+                after = ''
+                prompt_terms = _extract_prompt_terms(fields.get('prompt', ''))
+                postprocess_result = None
                 if postprocess_enabled and postprocessor is not None and raw_text:
                     style = (
                         fields.get('postprocess_style')
@@ -502,7 +621,7 @@ def make_server(host, port, token, transcribe, model_name, store=None, customiza
                                 vocabulary.extend(synced_vocab)
                         except (OSError, ValueError):
                             pass
-                    vocabulary.extend(_extract_prompt_terms(fields.get('prompt', '')))
+                    vocabulary.extend(prompt_terms)
                     postprocess_result = postprocessor.clean(
                         raw_text,
                         vocabulary=vocabulary or None,
@@ -511,10 +630,39 @@ def make_server(host, port, token, transcribe, model_name, store=None, customiza
                         after=after,
                     )
                     text = postprocess_result['text']
+                server_ms = round((time.perf_counter() - started) * 1000)
+                transcription_id = uuid.uuid4().hex
+                if raw_text:
+                    _safe_log('transcription', {
+                        'transcription_id': transcription_id,
+                        'endpoint': '/v1/audio/transcriptions',
+                        'source': (self.headers.get('X-Hex-Client') or 'desktop-hex-openai').strip()[:64],
+                        'asr_model': resolved_model,
+                        'transcript_style': transcript_style,
+                        'language': language,
+                        'audio_ms': audio_ms,
+                        'rms': round(rms, 4),
+                        'raw_text': raw_text,
+                        'cleaned_text': text,
+                        'postprocessed': bool(postprocess_result and postprocess_result['postprocessed']),
+                        'backend': postprocess_result['backend'] if postprocess_result else 'none',
+                        'cleanup_model': postprocess_result.get('model') if postprocess_result else None,
+                        'cleanup_style': postprocess_result.get('style') if postprocess_result else None,
+                        'vocab_selected': (postprocess_result.get('vocab_selected') or None) if postprocess_result else None,
+                        'prompt_terms': prompt_terms or None,
+                        'custom_instructions': (postprocess_result.get('custom_instructions') or None) if postprocess_result else None,
+                        'before': before[:160] or None,
+                        'after': after[:160] or None,
+                        'postprocess_ms': postprocess_result['postprocess_ms'] if postprocess_result else 0,
+                        'server_ms': server_ms,
+                        'error': postprocess_result['error'] if postprocess_result else None,
+                        'llm_rejected_output': postprocess_result.get('rejected_output') if postprocess_result else None,
+                    })
                 response_format = (fields.get('response_format') or 'json').strip().lower()
+                extra = {'X-Hex-Transcription-Id': transcription_id}
                 if response_format == 'text':
-                    return self.reply_text(200, text)
-                return self.reply(200, {'text': text})
+                    return self.reply_text(200, text, extra_headers=extra)
+                return self.reply(200, {'text': text}, extra_headers=extra)
             except ValueError as error:
                 return self.reply(400, {'error': str(error)})
             except (TimeoutError, ConnectionError):
@@ -545,6 +693,11 @@ def main():
     parser.add_argument('--llm-timeout', type=float, default=None)
     parser.add_argument('--bundled-cleanup', action='store_true',
                         help='Use the bundled local hex-cleanup-qwen GGUF runtime (no Ollama required).')
+    parser.add_argument('--log-dir', type=Path, default=Path('logs'),
+                        help='Directory for optional private JSONL transcription and correction logs.')
+    parser.add_argument('--corpus-log', action='store_true',
+                        default=os.environ.get('HEX_CORPUS_LOG', '').strip().lower() in ('1', 'true', 'yes'),
+                        help='Opt in to private JSONL logging of transcripts and client corrections for fine-tuning.')
     args = parser.parse_args()
     if args.bundled_cleanup:
         if not args.llm_provider:
@@ -575,8 +728,10 @@ def main():
     )
     from model_store import ModelStore
     store = ModelStore(args.models_dir, args.backend)
+    corpus_logger = CorpusLogger(args.log_dir, enabled=args.corpus_log)
     server = make_server(args.host, args.port, token, None, args.model, store,
-                         CustomizationStore(args.customizations_file), postprocessor)
+                         CustomizationStore(args.customizations_file), postprocessor,
+                         corpus_logger=corpus_logger)
     def prewarm():
         try:
             store.prepare(store.preferred(args.model))

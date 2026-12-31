@@ -19,6 +19,7 @@ newera-sync-status.json
 newera-transformations.js
 server/models/
 server/native/
+server/logs/
 *.part
 node_modules/
 training/data/

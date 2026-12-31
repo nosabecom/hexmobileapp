@@ -98,3 +98,20 @@ Observed live on Godseye's RTX 4060 (`hex-cleanup-qwen:latest`, `Q4_K_M`, 70/75 
    - An A100 fine-tunes `Qwen3-1.7B` for 3 epochs in **~4.5 minutes** (~1 compute unit!).
    - Download GGUFs from Colab via `colab ssh --identity ... -- cat ...` (not `colab download`, which buffers multi-GB files in base64 JSON), and always run `colab stop -s <session>` immediately after.
    - Store weights & datasets on Hugging Face (`Nosabecom/hex-cleanup-v2-gguf`, `Nosabecom/hex-cleanup-dataset`) via `hf-xet`, never in git history.
+
+---
+
+## 3. Pulling Real-World Logs & User Corrections for v3 (Optional, Opt-In)
+
+Corpus logging is **off by default** in the repository. When opted in, every machine/client logs private fine-tuning telemetry into Godseye's `server/logs/events-YYYY-MM.jsonl`:
+- **Godseye server (`server/corpus_log.py`)**: pass `--corpus-log` (or `HEX_CORPUS_LOG=1`) to log every `/transcribe` (Android), `/v1/audio/transcriptions` (NewEra desktop), and `/postprocess` retry with raw ASR output, cleaned text, `<vocab>` selection, cursor context, AND any guardrail-rejected raw LLM outputs (`llm_rejected_output`).
+- **Android (`Hex Mobile`)**: enable **Log transcripts & edits for fine-tuning** (off by default) to watch non-password fields right after insertion (`CorrectionTracker`) for post-dictation user edits (including edits right before hitting Send), support manual **"Correct for fine-tune"** in History, and upload offline on-device transcripts via `POST /logs/events`.
+- **NewEra (`Hex Desktop`)**: pass `-SyncHistory` to `scripts/sync-newera.ps1` / `scripts/install-newera-sync.ps1` to incrementally sync `history.json` (including local/offline failover dictations, app names, and quick back-to-back re-dictations), plus optionally install `scripts/watch-newera-corrections.ps1` for best-effort UIA post-paste edit watching.
+
+Export & correlate all buckets before running v3 curation:
+```bash
+python3 training/import_logs.py \
+  --server-url https://godseye.tail3123d8.ts.net:8444 \
+  --token-file /path/to/.server-token \
+  --output training/data/real_logs_candidates.jsonl
+```

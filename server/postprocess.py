@@ -1421,6 +1421,7 @@ class PostProcessor:
         ctx_before = (before or '')[-160:] if isinstance(before, str) else ''
         ctx_after = (after or '')[:160] if isinstance(after, str) else ''
         has_context = bool(ctx_before.strip() or ctx_after.strip())
+        vocab_selected = select_vocabulary_entries(raw_text, vocabulary, max_terms=12)
         if provider == 'rules' or not cfg['model'] or (provider != 'bundled' and not cfg['base_url']):
             cleaned = rule_clean(raw_text)
             if has_context:
@@ -1430,6 +1431,10 @@ class PostProcessor:
                 'raw_text': raw_text,
                 'postprocessed': True,
                 'backend': 'rules',
+                'model': '',
+                'style': active_style,
+                'vocab_selected': vocab_selected,
+                'custom_instructions': cfg['custom_instructions'],
                 'postprocess_ms': round((time.perf_counter() - started) * 1000),
                 'error': None,
             }
@@ -1455,6 +1460,7 @@ class PostProcessor:
                 model=cfg['model'],
             )
             max_tokens = max(96, min(1024, int(len(body_for_llm.split()) * 2.0) + 64))
+            raw_out = None
             try:
                 raw_out = self._invoke_llm(cfg, system_prompt, user_prompt, max_tokens)
                 if use_ctx:
@@ -1469,6 +1475,10 @@ class PostProcessor:
                     'raw_text': raw_text,
                     'postprocessed': True,
                     'backend': provider,
+                    'model': cfg['model'],
+                    'style': active_style,
+                    'vocab_selected': vocab_selected,
+                    'custom_instructions': cfg['custom_instructions'],
                     'postprocess_ms': round((time.perf_counter() - started) * 1000),
                     'error': None,
                 }
@@ -1487,20 +1497,28 @@ class PostProcessor:
             fallback = rule_clean(raw_text)
             if has_context and not prefix:
                 fallback = fit_to_context(fallback, ctx_before, ctx_after)
-            return {
+            out = {
                 'text': fallback,
                 'raw_text': raw_text,
                 'postprocessed': False,
                 'backend': 'rules',
+                'model': cfg['model'],
+                'style': active_style,
+                'vocab_selected': vocab_selected,
+                'custom_instructions': cfg['custom_instructions'],
                 'postprocess_ms': round((time.perf_counter() - started) * 1000),
                 'error': error_msg,
             }
+            if raw_out is not None:
+                out['rejected_output'] = raw_out
+            return out
 
         # Multi-chunk cleanup for long dictations: keep every call well inside num_ctx=2048
         # so Ollama never reloads mid-request and small models stay faithful to every sentence.
         cleaned_segments = []
         ai_chunks = 0
         first_error = None
+        first_rejected = None
         consecutive_timeouts = 0
         aborted = False
 
@@ -1517,6 +1535,7 @@ class PostProcessor:
                 model=cfg['model'],
             )
             max_tokens = max(96, min(1024, int(len(chunk_text.split()) * 2.0) + 64))
+            raw_out = None
             try:
                 raw_out = self._invoke_llm(cfg, system_prompt, user_prompt, max_tokens)
                 cleaned_chunk = sanitize_llm_output(raw_out, chunk_text)
@@ -1548,6 +1567,8 @@ class PostProcessor:
                 err_msg = str(err)
                 if first_error is None:
                     first_error = err_msg
+                if first_rejected is None and raw_out is not None:
+                    first_rejected = raw_out
                 cleaned_segments.append((rule_clean(chunk_text), sep))
             except Exception:
                 err_msg = f'{provider} cleanup failed'
@@ -1562,16 +1583,23 @@ class PostProcessor:
             fallback = rule_clean(raw_text)
             if has_context and not prefix:
                 fallback = fit_to_context(fallback, ctx_before, ctx_after)
-            return {
+            out = {
                 'text': fallback,
                 'raw_text': raw_text,
                 'postprocessed': False,
                 'backend': 'rules',
+                'model': cfg['model'],
+                'style': active_style,
+                'vocab_selected': vocab_selected,
+                'custom_instructions': cfg['custom_instructions'],
                 'postprocess_ms': round((time.perf_counter() - started) * 1000),
                 'error': first_error or f'{provider} cleanup failed',
                 'chunks_total': total_chunks,
                 'chunks_ai': 0,
             }
+            if first_rejected is not None:
+                out['rejected_output'] = first_rejected
+            return out
 
         joined = _join_segments(cleaned_segments)
         if use_ctx:
@@ -1583,13 +1611,20 @@ class PostProcessor:
             if ai_chunks == total_chunks
             else f'Partial AI cleanup ({ai_chunks}/{total_chunks} parts cleaned; {first_error})'
         )
-        return {
+        out = {
             'text': joined,
             'raw_text': raw_text,
             'postprocessed': True,
             'backend': provider,
+            'model': cfg['model'],
+            'style': active_style,
+            'vocab_selected': vocab_selected,
+            'custom_instructions': cfg['custom_instructions'],
             'postprocess_ms': round((time.perf_counter() - started) * 1000),
             'error': partial_error,
             'chunks_total': total_chunks,
             'chunks_ai': ai_chunks,
         }
+        if first_rejected is not None:
+            out['rejected_output'] = first_rejected
+        return out
