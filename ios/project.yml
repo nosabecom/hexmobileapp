@@ -23,8 +23,6 @@ targets:
       - HEXMobile
       - HEXShared
       - HEXActivity
-      - path: VendorAssets/AppIcon.icon
-        buildPhase: resources
     dependencies:
       - package: FluidAudio
       - target: HEXKeyboard
@@ -35,7 +33,7 @@ targets:
     info:
       path: HEXMobile/Info.plist
       properties:
-        CFBundleDisplayName: Hex
+        CFBundleDisplayName: Hex Board
         BellhopReportKey: $(BELLHOP_REPORT_KEY)
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
@@ -109,8 +107,8 @@ targets:
     info:
       path: HEXKeyboard/Info.plist
       properties:
-        CFBundleDisplayName: Hex Keyboard
-        NSMicrophoneUsageDescription: Hex turns what you say into text on this device. Audio never leaves it and is deleted once it's transcribed.
+        CFBundleDisplayName: Hex Board
+        NSMicrophoneUsageDescription: Hex Board turns what you say into text on this device. Audio never leaves it and is deleted once it's transcribed.
         NSSpeechRecognitionUsageDescription: Hex uses Apple's on-device speech recognition to turn what you say into text. Nothing you say is sent to a server.
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)

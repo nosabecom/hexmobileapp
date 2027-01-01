@@ -167,7 +167,7 @@ final class FullKeyboardEngine {
         didSet { if hexPlacement != oldValue { rebuildLayout(cause: "hex_placement") } }
     }
     /// Settings › Keyboard › Number row (off by default): 1 to 0 above row 1, on an iPhone.
-    var showsNumberRow = false {
+    var showsNumberRow = true {
         didSet { if showsNumberRow != oldValue { rebuildLayout(cause: "number_row") } }
     }
     /// Settings › Labs › Join the keyboard when unfolded (off by default): the Duo
@@ -206,7 +206,7 @@ final class FullKeyboardEngine {
     var periodPunctuation = false
     /// Whether the keys have the number row's band: its switch is on and this isn't a floating
     /// iPad (`KeyboardMetrics.for`).
-    var hasNumberRow: Bool { showsNumberRow && pad != .floating }
+    var hasNumberRow: Bool { showsNumberRow }
     /// The letters, accents and spelling dictionary (Settings › Keyboard › Languages).
     var language: KeyboardLanguage = .english {
         didSet {

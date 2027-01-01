@@ -10,7 +10,32 @@ final class KeyboardSetupMonitor {
     #if HEX_RESEARCH
     static let keyboardBundleID = "anomaly.hex.mobile.research.keyboard"
     #else
-    static let keyboardBundleID = "dev.nosa.hexkeyboard.keyboard"
+    /// Reads the embedded keyboard extension's actual `CFBundleIdentifier` at runtime so
+    /// sideloaders that rewrite bundle IDs with a team suffix still match `AppleKeyboards`.
+    static let keyboardBundleID: String = {
+        if let pluginsURL = Bundle.main.builtInPlugInsURL {
+            let candidate = pluginsURL.appendingPathComponent("HEXKeyboard.appex")
+            if let id = Bundle(url: candidate)?.bundleIdentifier, !id.isEmpty {
+                return id
+            }
+            if let items = try? FileManager.default.contentsOfDirectory(
+                at: pluginsURL, includingPropertiesForKeys: nil
+            ) {
+                for url in items where url.pathExtension == "appex" {
+                    if let bundle = Bundle(url: url),
+                       let ext = bundle.infoDictionary?["NSExtension"] as? [String: Any],
+                       ext["NSExtensionPointIdentifier"] as? String == "com.apple.keyboard-service",
+                       let id = bundle.bundleIdentifier, !id.isEmpty {
+                        return id
+                    }
+                }
+            }
+        }
+        if let appID = Bundle.main.bundleIdentifier, !appID.isEmpty {
+            return appID + ".keyboard"
+        }
+        return "dev.nosa.hexkeyboard.keyboard"
+    }()
     #endif
 
     private let bridge: KeyboardBridge
@@ -93,7 +118,10 @@ final class KeyboardSetupMonitor {
         let latest = bridge.fullAccess(activeSince: activeSince)
         if fullAccess != latest { fullAccess = latest }
         if let keyboards = UserDefaults.standard.stringArray(forKey: "AppleKeyboards") {
-            keyboardAdded = keyboards.contains(Self.keyboardBundleID) || fullAccessOn
+            let appID = Bundle.main.bundleIdentifier ?? ""
+            keyboardAdded = keyboards.contains(Self.keyboardBundleID)
+                || (!appID.isEmpty && keyboards.contains { $0.hasPrefix(appID + ".") })
+                || fullAccessOn
         } else {
             keyboardAdded = fullAccessOn ? true : nil
         }

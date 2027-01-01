@@ -422,7 +422,7 @@ nonisolated struct KeyboardMetrics: Equatable, Sendable {
             orientation, innerWidth: innerWidth, posture: posture, windowInset: windowInset,
             phoneSize: phoneSize, pad: pad, joinsUnfoldedKeyboard: joinsUnfoldedKeyboard
         )
-        return numberRow && pad != .floating ? rows.withNumberRow() : rows
+        return numberRow ? rows.withNumberRow() : rows
     }
 
     /// The number row's pitch as a share of the letter rows': Apple's iPhone keyboard has no

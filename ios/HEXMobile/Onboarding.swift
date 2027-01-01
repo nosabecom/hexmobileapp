@@ -529,7 +529,7 @@ private struct OnboardingPermissionsPage: View {
                 Rectangle().fill(HexTheme.borderWeak).frame(height: 0.5)
                 OnboardingPermissionRow(
                     icon: "keyboard",
-                    title: "Hex Keyboard",
+                    title: "Hex Board",
                     detail: "With Full Access",
                     done: keyboardDone,
                     actionTitle: "Open Settings"
@@ -542,7 +542,7 @@ private struct OnboardingPermissionsPage: View {
             .onboardingStagger(2)
 
             VStack(alignment: .leading, spacing: 8) {
-                Text("Keyboards  ›  Hex Keyboard  ›  Allow Full Access")
+                Text("Keyboards  ›  Hex Board  ›  Allow Full Access")
                 Button {
                     withAnimation(HexMotion.reducedFade) { showsKeyboardFallback.toggle() }
                 } label: {
@@ -551,7 +551,7 @@ private struct OnboardingPermissionsPage: View {
                 }
                 .buttonStyle(.plain)
                 if showsKeyboardFallback {
-                    Text("General  ›  Keyboard  ›  Keyboards  ›  Add New Keyboard  ›  Hex")
+                    Text("General  ›  Keyboard  ›  Keyboards  ›  Add New Keyboard  ›  Hex Board")
                         .transition(.opacity)
                 }
             }
@@ -568,7 +568,7 @@ private struct OnboardingPermissionsPage: View {
             OnboardingPrivacyLine()
                 .padding(.bottom, 14)
                 .onboardingStagger(4)
-            OnboardingPrimaryButton(title: "Continue", enabled: monitor.keyboardAdded != false, action: continueTapped)
+            OnboardingPrimaryButton(title: "Continue", enabled: true, action: continueTapped)
                 .padding(.bottom, 12)
                 .onboardingStagger(5)
         }

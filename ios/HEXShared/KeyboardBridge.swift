@@ -510,7 +510,25 @@ nonisolated enum KeyboardFullAccess: Equatable, Sendable {
 
 @MainActor
 struct KeyboardBridge {
-    nonisolated static let appGroup = "group.dev.nosa.hexkeyboard"
+    /// Resolves the active App Group from the signed app/extension's `embedded.mobileprovision`
+    /// so sideloaders (`isidecli`, SideStore, AltStore) that append a personal team suffix
+    /// (e.g. `group.dev.nosa.hexkeyboard.Z38L6VMZ45`) share the exact same container between the
+    /// host app and keyboard extension. Falls back to `group.dev.nosa.hexkeyboard` on Simulator.
+    nonisolated static let appGroup: String = {
+        if let profileURL = Bundle.main.url(forResource: "embedded", withExtension: "mobileprovision"),
+           let data = try? Data(contentsOf: profileURL),
+           let start = data.range(of: Data("<?xml".utf8)),
+           let end = data.range(of: Data("</plist>".utf8), in: start.lowerBound..<data.endIndex),
+           let plist = try? PropertyListSerialization.propertyList(
+               from: data[start.lowerBound..<end.upperBound], format: nil
+           ) as? [String: Any],
+           let entitlements = plist["Entitlements"] as? [String: Any],
+           let groups = entitlements["com.apple.security.application-groups"] as? [String],
+           let first = groups.first, !first.isEmpty {
+            return first
+        }
+        return "group.dev.nosa.hexkeyboard"
+    }()
     /// Single cached App Group UserDefaults handle across the app and keyboard extension,
     /// avoiding repeated CFPreferences suite setup on hot paths and timer ticks.
     nonisolated(unsafe) static let sharedDefaults: UserDefaults? = UserDefaults(suiteName: appGroup)
