@@ -12,7 +12,8 @@ struct FullKeyboardPalette: Equatable {
     /// follows it, with or without a theme.
     let isDark: Bool
     /// Settings › Labs › Key colors: the keys' own colours. Automatic keeps
-    /// iOS's light or dark keys; a theme changes the keys and nothing on the glass around them.
+    /// iOS's light or dark keys; a theme changes the keys and nothing on the glass around them,
+    /// except one with a board of its own (`boardBackdropFill`).
     let theme: KeyboardTheme
 
     init(isDark: Bool, theme: KeyboardTheme = .automatic) {
@@ -37,8 +38,10 @@ struct FullKeyboardPalette: Equatable {
     }
 
     /// The panel behind the keys: a stand-in for the system Liquid Glass platter in standalone
-    /// snapshot scenes. A theme never changes it.
-    var backdrop: UIColor { isDark ? Self.rgb(0x17181A) : Self.rgb(0xDFE1E6) }
+    /// snapshot scenes, or the theme's own board.
+    var backdrop: UIColor { boardBackdropFill ?? (isDark ? Self.rgb(0x17181A) : Self.rgb(0xDFE1E6)) }
+    /// The opaque board a Samsung theme paints behind its keys; nil on iOS's glass.
+    var boardBackdropFill: UIColor? { colors?.boardBackdropFill }
 
     /// Text and marks on the glass: the strip, the emoji panel, menus.
     var textBase: UIColor { isDark ? .white : .black }
@@ -59,6 +62,13 @@ struct FullKeyboardPalette: Equatable {
     /// Unified iOS 26 Liquid Glass keycap fill across letters and modifiers:
     /// `white @ 0.16` composites to `(61,61,63)` on dark `(23,24,26)` and `(94,94,96)` on dark-field `(64,64,66)`.
     var keyFill: UIColor { colors?.keyFill ?? (isDark ? UIColor(white: 1, alpha: 0.16) : .white) }
+    /// A theme's own fill for its special keys (shift, delete, the page keys, globe, emoji,
+    /// comma, period, hide); nil where every keycap is alike.
+    var specialKeyFill: UIColor? { colors?.specialKeyFill }
+    /// A special key at rest, whichever theme.
+    var modifierFill: UIColor { specialKeyFill ?? keyFill }
+    /// The character in a letter key's corner (`KeyboardFlicks`).
+    var keyHintInk: UIColor { colors?.hintInk ?? keyText.withAlphaComponent(0.45) }
     var keyPressedFill: UIColor { colors?.keyPressedFill ?? systemPressedFill }
     /// Automatic's pressed key, for what's pressed on the glass rather than on a key: a menu
     /// row, the Hex mark in the strip.

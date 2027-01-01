@@ -34,6 +34,7 @@ class ModelStore:
         self.progress = {}
         self.lock = threading.Lock()
         self.engine = None; self.loaded = None
+        self.loading = None  # Switch target while the previous model is already unloaded.
         self.session = None
         self.last_compute = 0
         self.compute = threading.RLock()
@@ -94,6 +95,14 @@ class ModelStore:
         except (OSError, ValueError, KeyError, TypeError):
             return fallback
 
+    def active_model(self, fallback):
+        """The one model every device shares: resident, being loaded, or last persisted.
+
+        Reads never block on inference. Callers about to load or run the result must hold
+        `compute` across both steps, or a concurrent switch could be undone.
+        """
+        return self.loaded or self.loading or self.preferred(fallback)
+
     def _run_kwargs(self, model, transcript_style=None, language=None):
         if language in (None, ''):
             lang = 'en'
@@ -133,8 +142,9 @@ class ModelStore:
             if not self.installed(model):
                 raise ValueError('Download this model first')
             import transcribe_cpp
-            self.close()
+            self.loading = model_id
             try:
+                self.close()
                 self.engine = transcribe_cpp.Model(str(self.path(model)), backend=self.backend)
                 self.session = self.engine.session()
                 # Exercise the kernels before the first recording arrives. Never use user audio.
@@ -148,6 +158,8 @@ class ModelStore:
             except Exception:
                 self.close()
                 raise
+            finally:
+                self.loading = None
 
     def close(self):
         with self.compute:

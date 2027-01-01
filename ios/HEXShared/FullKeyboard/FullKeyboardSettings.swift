@@ -49,8 +49,8 @@ struct FullKeyboardSettings {
     /// Simulator scenes pass `--experiment-keyboard-themes` for Settings › Labs ›
     /// Key colors.
     static let keyboardThemesLaunchArgument = "--experiment-keyboard-themes"
-    /// Simulator scenes pass `--keyboard-theme <automatic|black|white|navy|forest|ember>` for
-    /// the full keyboard's theme (with the experiment on).
+    /// Simulator scenes pass `--keyboard-theme <raw>` (a `KeyboardTheme`: `automatic`, `navy`,
+    /// `samsungDarkViolet`…) for the full keyboard's theme (with the experiment on).
     static let keyboardThemeLaunchArgument = "--keyboard-theme"
     static let swipeLaunchArgument = "--experiment-swipe"
     static let twoThumbSelectionLaunchArgument = "--experiment-two-thumb-selection"
@@ -299,26 +299,28 @@ struct FullKeyboardSettings {
     }
 
     /// Settings › Labs › Key colors: the full keyboard draws its own opaque
-    /// colours (black, white, navy, forest or ember) instead of translucent keycaps over
-    /// iOS's glass. Off by default, so the keyboard keeps the system look; the dictation bar
+    /// colours (`KeyboardTheme`) instead of translucent keycaps over iOS's glass. On by default,
+    /// with Samsung Dark Violet; off, the keyboard has the system look. The dictation bar
     /// and iOS's own strip above the keyboard keep it either way. Stored as
     /// `experiments.keyboardThemes`.
     var keyboardThemesEnabled: Bool {
-        get { defaults?.object(forKey: Key.keyboardThemes) as? Bool ?? false }
+        get { defaults?.object(forKey: Key.keyboardThemes) as? Bool ?? true }
         nonmutating set { defaults?.set(newValue, forKey: Key.keyboardThemes) }
     }
 
     /// Settings › Labs › Key colors: the theme the full keyboard draws with.
-    /// Automatic when unset, unknown, or without the App Group.
+    /// Samsung Dark Violet when unset or without the App Group; Automatic for a stored name this
+    /// build doesn't know.
     var keyboardTheme: KeyboardTheme {
         get {
-            defaults?.string(forKey: Key.keyboardTheme).flatMap(KeyboardTheme.init(rawValue:)) ?? .automatic
+            guard let stored = defaults?.string(forKey: Key.keyboardTheme) else { return .samsungDarkViolet }
+            return KeyboardTheme(rawValue: stored) ?? .automatic
         }
         nonmutating set { defaults?.set(newValue.rawValue, forKey: Key.keyboardTheme) }
     }
 
-    /// The theme the full keyboard actually draws with: Automatic until the experiment is
-    /// turned on, whatever theme is stored.
+    /// The theme the full keyboard actually draws with: Automatic while the experiment is
+    /// off, whatever theme is stored.
     var effectiveKeyboardTheme: KeyboardTheme {
         keyboardThemesEnabled ? keyboardTheme : .automatic
     }
@@ -336,10 +338,10 @@ struct FullKeyboardSettings {
 
     /// Settings › Labs › Two-thumb selection: while the space bar is the trackpad, a
     /// second thumb selects — each thumb moves one end, shown in the strip, with Delete, Cut,
-    /// Copy, Dictate and Cancel once both lift. Off by default. Stored as
+    /// Copy, Dictate and Cancel once both lift. On by default. Stored as
     /// `experiments.twoThumbSelection`; off, a second finger is ignored as it always was.
     var twoThumbSelection: Bool {
-        get { defaults?.object(forKey: Key.twoThumbSelection) as? Bool ?? false }
+        get { defaults?.object(forKey: Key.twoThumbSelection) as? Bool ?? true }
         nonmutating set { defaults?.set(newValue, forKey: Key.twoThumbSelection) }
     }
 
@@ -412,17 +414,19 @@ struct FullKeyboardSettings {
         nonmutating set { defaults?.set(newValue, forKey: Key.hexKeyOnLeft) }
     }
 
-    /// Settings › Keyboard › Number row: 1 to 0 in a row of their own above the letters on an
-    /// iPhone, on every page but 123 (whose top row is the same digits). Off by default, where
-    /// the keys stay exactly on Apple's rows; on, the keyboard grows upward by the row and every
-    /// row below stays where it was (`KeyboardMetrics.withNumberRow`).
+    /// Settings › Keyboard › Number row: 1 to 0 in a row of their own above the letters, on an
+    /// iPhone and a docked iPad. On by default: the keyboard grows upward by the row and every
+    /// row below stays where it was (`KeyboardMetrics.withNumberRow`). Off, the keys stay exactly
+    /// on Apple's rows. In English it also gives the letters Samsung's symbols to pull down or
+    /// hold (`KeyboardFlicks.samsungSymbols`), the digits having their own row.
     var numberRow: Bool {
-        get { defaults?.bool(forKey: Key.numberRow) ?? false }
+        get { defaults?.object(forKey: Key.numberRow) as? Bool ?? true }
         nonmutating set { defaults?.set(newValue, forKey: Key.numberRow) }
     }
 
-    /// Settings › Keyboard › Key flicks (iPad): pulling a docked iPad key down types the
-    /// character over its letter, as Apple's keyboard does (`KeyboardFlicks`). On by default, as
+    /// Settings › Keyboard › Key flicks: pulling a docked iPad key down types the
+    /// character over its letter, as Apple's keyboard does (`KeyboardFlicks`), and with the
+    /// number row on an iPhone's English letters do too. On by default, as
     /// Apple's Enable Key Flicks is; a keyboard extension can't read that one.
     var keyFlicks: Bool {
         get { defaults?.object(forKey: Key.keyFlicks) as? Bool ?? true }
@@ -447,12 +451,12 @@ struct FullKeyboardSettings {
         nonmutating set { defaults?.set(newValue, forKey: Key.dvorakPunctuation) }
     }
 
-    /// Settings › Labs › Comma and period keys (off by default): a comma just left of the
+    /// Settings › Labs › Comma and period keys (on by default): a comma just left of the
     /// space bar and a period just right of it, both a letter wide, on an iPhone's letters page
     /// in a text field. Where Dvorak punctuation is drawn its row 1 already has both, so they
     /// aren't added again. Stored as `experiments.commaPeriodKeys`.
     var commaPeriodKeys: Bool {
-        get { defaults?.bool(forKey: Key.commaPeriodKeys) ?? false }
+        get { defaults?.object(forKey: Key.commaPeriodKeys) as? Bool ?? true }
         nonmutating set { defaults?.set(newValue, forKey: Key.commaPeriodKeys) }
     }
 
@@ -466,19 +470,19 @@ struct FullKeyboardSettings {
         nonmutating set { defaults?.set(newValue, forKey: Key.noCommaKey) }
     }
 
-    /// Settings › Labs › Tools in the bar (off by default): an arrow at the bar's end away from the
+    /// Settings › Labs › Tools in the bar (on by default): an arrow at the bar's end away from the
     /// Hex key opens clipboard, style, translation, undo, hide keyboard and settings over the
     /// suggestions (`StripToolsView`). Stored as `experiments.barTools`.
     var barTools: Bool {
-        get { defaults?.bool(forKey: Key.barTools) ?? false }
+        get { defaults?.object(forKey: Key.barTools) as? Bool ?? true }
         nonmutating set { defaults?.set(newValue, forKey: Key.barTools) }
     }
 
-    /// Settings › Labs › Delete slider (off by default): held and slid left, delete's row turns into
+    /// Settings › Labs › Delete slider (on by default): held and slid left, delete's row turns into
     /// a ruler and the strip crosses out the words it takes (`DeleteSliderView`). Stored as
     /// `experiments.deleteSlider`.
     var deleteSlider: Bool {
-        get { defaults?.bool(forKey: Key.deleteSlider) ?? false }
+        get { defaults?.object(forKey: Key.deleteSlider) as? Bool ?? true }
         nonmutating set { defaults?.set(newValue, forKey: Key.deleteSlider) }
     }
 
@@ -491,21 +495,20 @@ struct FullKeyboardSettings {
         nonmutating set { defaults?.set(newValue, forKey: Key.liveWords) }
     }
 
-    /// Settings › Labs › Punctuation on the period key (off by default): a held period on the
-    /// letters page offers `?` and `!` beside its own and `…`, as SwiftKey's does, where
-    /// Android's period already holds both. Off, it offers `.` and `…` as before. Stored as
-    /// `experiments.periodPunctuation`.
+    /// Settings › Labs › Punctuation on the period key (on by default): a held period on the
+    /// letters page offers the Galaxy S21's quick symbols (`AccentCatalog.periodSymbols`). Off,
+    /// it offers `.` and `…`. Stored as `experiments.periodPunctuation`.
     var periodPunctuation: Bool {
-        get { defaults?.bool(forKey: Key.periodPunctuation) ?? false }
+        get { defaults?.object(forKey: Key.periodPunctuation) as? Bool ?? true }
         nonmutating set { defaults?.set(newValue, forKey: Key.periodPunctuation) }
     }
 
-    /// Settings › Labs › Emoji favourites (off by default): a long press on an emoji in the panel
+    /// Settings › Labs › Emoji favourites (on by default): a long press on an emoji in the panel
     /// offers to pin it, pinned emoji sit in a Favourites section above Frequently used in the
     /// order they were pinned, and the same long press takes one out again. Off, the panel is
     /// exactly as before. Stored as `experiments.emojiFavourites`.
     var emojiFavourites: Bool {
-        get { defaults?.bool(forKey: Key.emojiFavourites) ?? false }
+        get { defaults?.object(forKey: Key.emojiFavourites) as? Bool ?? true }
         nonmutating set { defaults?.set(newValue, forKey: Key.emojiFavourites) }
     }
 
@@ -542,11 +545,10 @@ struct FullKeyboardSettings {
     /// Settings › Labs › Emoji shortcodes: the strip offers emoji for a ":name" typed
     /// after a space or at the start of the field (":pizza"), a tap takes the whole token back
     /// and types the emoji, and the closing ":" of a name typed in full (":pizza:") types it
-    /// instead. Off by default, so a keyboard without it types colons exactly as before; without
-    /// Full Access the App Group reads false, which is off. Stored as
+    /// instead. On by default; off, the keyboard types colons exactly as before. Stored as
     /// `experiments.emojiShortcodes`.
     var emojiShortcodes: Bool {
-        get { defaults?.object(forKey: Key.emojiShortcodes) as? Bool ?? false }
+        get { defaults?.object(forKey: Key.emojiShortcodes) as? Bool ?? true }
         nonmutating set { defaults?.set(newValue, forKey: Key.emojiShortcodes) }
     }
 

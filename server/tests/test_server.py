@@ -276,6 +276,7 @@ class PreparationTests(unittest.TestCase):
 
     def test_authenticated_prepare_endpoint_and_readiness(self):
         store = MagicMock(); store.loaded = None; store.prepare.return_value = True
+        store.active_model.return_value = 'parakeet_unified_en'
         server = make_server('127.0.0.1', 0, 'test-only', None, 'parakeet_unified_en', store)
         thread = threading.Thread(target=server.serve_forever, daemon=True); thread.start()
         try:

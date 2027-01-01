@@ -6,8 +6,12 @@ import UIKit
 /// and the labels on them. The background stays iOS's own glass panel in light and dark, the
 /// same as the band iOS draws above a third-party keyboard and the globe row under it, so a
 /// theme never shows a panel of its own inside iOS's. Everything that sits on that glass (the
-/// strip, the emoji panel, menus, the dictation bar) keeps the system look. Automatic, the
-/// default, leaves every colour exactly as it was.
+/// strip, the emoji panel, menus, the dictation bar) keeps the system look. Automatic leaves
+/// every colour exactly as it was.
+///
+/// Samsung Dark Violet (the default) and Pure Black OLED are the exceptions: like One UI's
+/// keyboard they paint an opaque board behind the keys (`KeyboardThemeColors.boardBackdropFill`)
+/// and give the special keys a fill of their own (`specialKeyFill`).
 nonisolated enum KeyboardTheme: String, CaseIterable, Sendable {
     case automatic
     case black
@@ -16,6 +20,8 @@ nonisolated enum KeyboardTheme: String, CaseIterable, Sendable {
     case forest
     case ember
     case burgundy
+    case samsungDarkViolet
+    case pureBlackOLED
 
     /// The theme's name, in Settings › Labs' Theme menu.
     var name: String {
@@ -27,6 +33,8 @@ nonisolated enum KeyboardTheme: String, CaseIterable, Sendable {
         case .forest: String(localized: "Forest")
         case .ember: String(localized: "Ember")
         case .burgundy: String(localized: "Burgundy")
+        case .samsungDarkViolet: String(localized: "Samsung Dark Violet")
+        case .pureBlackOLED: String(localized: "Pure Black OLED")
         }
     }
 
@@ -40,6 +48,8 @@ nonisolated enum KeyboardTheme: String, CaseIterable, Sendable {
         case .forest: KeyboardThemeColors.forest
         case .ember: KeyboardThemeColors.ember
         case .burgundy: KeyboardThemeColors.burgundy
+        case .samsungDarkViolet: KeyboardThemeColors.samsungDarkViolet
+        case .pureBlackOLED: KeyboardThemeColors.pureBlackOLED
         }
     }
 }
@@ -60,6 +70,9 @@ nonisolated struct KeyboardThemeColors: Equatable, Sendable {
     private let accentSelectFillHex: UInt32
     private let actionFillHex: UInt32
     private let actionPressedFillHex: UInt32
+    private let boardBackdropFillHex: UInt32?
+    private let specialKeyFillHex: UInt32?
+    private let hintInkHex: UInt32?
 
     fileprivate init(
         hasDarkLabels: Bool = false,
@@ -71,7 +84,10 @@ nonisolated struct KeyboardThemeColors: Equatable, Sendable {
         bubbleFill: UInt32,
         accentSelectFill: UInt32,
         actionFill: UInt32,
-        actionPressedFill: UInt32
+        actionPressedFill: UInt32,
+        boardBackdropFill: UInt32? = nil,
+        specialKeyFill: UInt32? = nil,
+        hintInk: UInt32? = nil
     ) {
         self.hasDarkLabels = hasDarkLabels
         keyFillHex = keyFill
@@ -83,6 +99,9 @@ nonisolated struct KeyboardThemeColors: Equatable, Sendable {
         accentSelectFillHex = accentSelectFill
         actionFillHex = actionFill
         actionPressedFillHex = actionPressedFill
+        boardBackdropFillHex = boardBackdropFill
+        specialKeyFillHex = specialKeyFill
+        hintInkHex = hintInk
     }
 
     private static func color(_ hex: UInt32) -> UIColor {
@@ -104,6 +123,13 @@ nonisolated struct KeyboardThemeColors: Equatable, Sendable {
     var accentSelectFill: UIColor { Self.color(accentSelectFillHex) }
     var actionFill: UIColor { Self.color(actionFillHex) }
     var actionPressedFill: UIColor { Self.color(actionPressedFillHex) }
+    /// The opaque board behind the keys; nil where they stand on iOS's glass.
+    var boardBackdropFill: UIColor? { boardBackdropFillHex.map(Self.color) }
+    /// Shift, delete, the page keys, globe, emoji, comma, period and hide; nil where they share
+    /// the letters' fill.
+    var specialKeyFill: UIColor? { specialKeyFillHex.map(Self.color) }
+    /// The small character in a letter key's corner; nil for the label's ink, dimmed.
+    var hintInk: UIColor? { hintInkHex.map(Self.color) }
 }
 
 fileprivate extension KeyboardThemeColors {
@@ -190,5 +216,38 @@ fileprivate extension KeyboardThemeColors {
         accentSelectFill: 0x9B5763,
         actionFill: 0xBC4059,
         actionPressedFill: 0x9E354A
+    )
+
+    /// Samsung's One UI keyboard in dark violet, read off a Galaxy S21 (`docs/s21-bubble.png`):
+    /// violet keys and darker special keys on a near-black board, with a violet return key.
+    static let samsungDarkViolet = KeyboardThemeColors(
+        keyFill: 0x332C43,
+        keyPressedFill: 0x4B4161,
+        keyHeldFill: 0x433B57,
+        functionHeldFill: 0x322B42,
+        spaceHeldFill: 0x272234,
+        bubbleFill: 0x413954,
+        accentSelectFill: 0x5A4E78,
+        actionFill: 0x6C5CE7,
+        actionPressedFill: 0x8071F2,
+        boardBackdropFill: 0x0A0A0A,
+        specialKeyFill: 0x1D1926,
+        hintInk: 0x9A94B0
+    )
+
+    /// The same board, special keys and return key under near-black letter keys.
+    static let pureBlackOLED = KeyboardThemeColors(
+        keyFill: 0x2A2730,
+        keyPressedFill: 0x423E4B,
+        keyHeldFill: 0x3A3643,
+        functionHeldFill: 0x322B42,
+        spaceHeldFill: 0x1F1D24,
+        bubbleFill: 0x35313E,
+        accentSelectFill: 0x504A5E,
+        actionFill: 0x6C5CE7,
+        actionPressedFill: 0x8071F2,
+        boardBackdropFill: 0x000000,
+        specialKeyFill: 0x111114,
+        hintInk: 0x9A94B0
     )
 }

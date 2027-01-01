@@ -4,16 +4,30 @@ import UIKit
 /// One tool in the bar's rail (Settings › Labs › Tools in the bar), in the order it shows from
 /// the arrow outward.
 enum StripTool: String, CaseIterable {
-    case clipboard, style, translate, undo, hideKeyboard, settings
+    case clipboard, textEditing, style, translate, undo, hideKeyboard, settings
 
     var symbol: String {
         switch self {
         case .clipboard: "doc.on.clipboard"
+        case .textEditing: "arrow.up.and.down.and.arrow.left.and.right"
         case .style: "sparkles"
         case .translate: "character.bubble"
         case .undo: "arrow.uturn.backward"
         case .hideKeyboard: "keyboard.chevron.compact.down"
         case .settings: "gearshape"
+        }
+    }
+
+    /// The name under the icon where the bar is wide enough for one (an iPad).
+    var shortLabel: String {
+        switch self {
+        case .clipboard: String(localized: "Clipboard")
+        case .textEditing: String(localized: "Edit text")
+        case .style: String(localized: "Style")
+        case .translate: String(localized: "Translate")
+        case .undo: String(localized: "Undo")
+        case .hideKeyboard: String(localized: "Hide")
+        case .settings: String(localized: "Settings")
         }
     }
 }
@@ -124,6 +138,8 @@ final class StripToolsView: UIView {
     private static let circle: CGFloat = 32
     /// On a wide bar (a turned iPhone, an iPad) the tools stay together beside the arrow.
     private static let widestTool: CGFloat = 72
+    /// From this cell width up the tools have their names under them.
+    fileprivate static let labelledTool: CGFloat = 64
 
     /// What a tool offers now.
     struct Offer: Equatable {
@@ -333,7 +349,7 @@ final class StripToolsView: UIView {
         arrow.lay(circle: min(Self.circle, pillHeight), centerY: centerY)
         for (tool, button) in tools {
             place(button, frame(of: tool))
-            button.lay(pill: min(Self.circle, pillHeight), centerY: centerY)
+            button.lay(pill: min(Self.circle, pillHeight), tallPill: pillHeight, centerY: centerY)
         }
         let running = motion.map { layer.convertTime(CACurrentMediaTime(), from: nil) - $0.began < $0.run.duration } ?? false
         if !running { self.place(isOpen ? .open : .closed) }
@@ -453,12 +469,14 @@ final class StripToolsView: UIView {
     private final class ToolButton: UIControl {
         private let pill = UIView()
         private let icon = UIImageView()
+        private let caption = UILabel()
         private let dot = StripToolsView.dot(4.5)
         var isLit = false { didSet { if isLit != oldValue { refresh() } } }
         var palette = FullKeyboardPalette(isDark: false) {
             didSet {
                 pill.backgroundColor = palette.stripPillFill
                 icon.tintColor = palette.textBase
+                caption.textColor = palette.textMuted
                 dot.backgroundColor = palette.actionFill
             }
         }
@@ -469,8 +487,14 @@ final class StripToolsView: UIView {
             accessibilityTraits = .button
             icon.image = UIImage(systemName: tool.symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 17, weight: .regular))
             icon.contentMode = .center
+            caption.text = tool.shortLabel
+            caption.font = .systemFont(ofSize: 10, weight: .medium)
+            caption.textAlignment = .center
+            caption.adjustsFontSizeToFitWidth = true
+            caption.minimumScaleFactor = 0.8
+            caption.isHidden = true
             pill.alpha = 0
-            for view in [pill, icon] {
+            for view in [pill, icon, caption] {
                 view.isUserInteractionEnabled = false
                 addSubview(view)
             }
@@ -492,17 +516,25 @@ final class StripToolsView: UIView {
         func show(_ offer: Offer) {
             isEnabled = offer.isEnabled
             icon.alpha = offer.isEnabled ? 1 : 0.3
+            caption.alpha = offer.isEnabled ? 1 : 0.3
             dot.alpha = offer.isNew ? 1 : 0
             accessibilityLabel = offer.label
+            // Shown under an iPad's pointer.
+            toolTip = offer.label
             accessibilityValue = offer.value
             accessibilityTraits = offer.isEnabled ? .button : [.button, .notEnabled]
         }
 
-        func lay(pill height: CGFloat, centerY: CGFloat) {
+        /// `tallPill`: the pill's height round an icon with its name under it.
+        func lay(pill short: CGFloat, tallPill: CGFloat, centerY: CGFloat) {
+            let labelled = bounds.width >= StripToolsView.labelledTool && tallPill >= 34
+            let height = labelled ? min(40, tallPill) : short
             pill.frame = CGRect(x: 3, y: centerY - height / 2, width: max(0, bounds.width - 6), height: height)
-            pill.layer.cornerRadius = min(pill.bounds.width, height) / 2
+            pill.layer.cornerRadius = labelled ? 10 : min(pill.bounds.width, height) / 2
+            caption.isHidden = !labelled
+            caption.frame = CGRect(x: 4, y: centerY + 4, width: max(0, bounds.width - 8), height: 12)
             icon.bounds = CGRect(x: 0, y: 0, width: 24, height: 24)
-            icon.center = CGPoint(x: bounds.midX, y: centerY)
+            icon.center = CGPoint(x: bounds.midX, y: labelled ? centerY - 6 : centerY)
             dot.center = CGPoint(x: 24, y: 1.5)
         }
     }

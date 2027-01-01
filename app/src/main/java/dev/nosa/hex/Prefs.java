@@ -24,6 +24,17 @@ final class Prefs {
     return get(c).getString("token", "");
   }
 
+  /** The server's active model as last reported, for display; empty until a server reports one. */
+  static String model(Context c) {
+    return get(c).getString("model", "");
+  }
+
+  /** True when this endpoint predates the shared active model and must be told which one to use. */
+  static boolean needsModelHeader(Context c) {
+    String endpoint = endpoint(c);
+    return !endpoint.isBlank() && endpoint.equals(get(c).getString("modelHeaderEndpoint", ""));
+  }
+
   static int bubbleSize(Context c) {
     return Math.max(75, Math.min(150, get(c).getInt("bubbleSize", 100)));
   }

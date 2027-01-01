@@ -5,7 +5,9 @@ import UIKit
 /// else the 123 and #+= pages' list, the system English keyboard's observed long-press options
 /// (iOS 27.2 simulator) unless the language's differ (`KeyboardLanguage.symbolHolds`).
 /// With `periodPunctuation` (Settings › Labs › Punctuation on the period key) a held period
-/// also offers `?` and `!`, as SwiftKey's does.
+/// offers the Galaxy S21's quick symbols (`periodSymbols`), the number row's digits hold their
+/// superscripts and fractions (`numberRowHolds`), and a letter with a symbol in its corner
+/// offers it beside its accents (`alternate`).
 nonisolated enum AccentCatalog {
     private static let symbols: [String: [String]] = [
         "0": ["0", "°"],
@@ -22,26 +24,47 @@ nonisolated enum AccentCatalog {
         "=": ["=", "≠", "≈"],
     ]
 
+    /// A held period's quick symbols on the S21, the period first.
+    static let periodSymbols = [".", "?", "!", ",", "'", "@", "#", "$", "%", "^", "&"]
+
+    /// The S21's number row, held. The 123 page's digits keep Apple's list (0 holds °).
+    private static let numberRowHolds: [String: [String]] = [
+        "1": ["1", "¹", "½", "⅓", "¼", "⅕", "⅙", "⅛"],
+        "2": ["2", "²", "⅔", "⅖"],
+        "3": ["3", "³", "¾", "⅗", "⅜"],
+        "4": ["4", "⁴", "⅘"],
+        "5": ["5", "⁵", "⅚", "⅝"],
+        "6": ["6", "⁶"],
+        "7": ["7", "⁷", "⅞"],
+        "8": ["8", "⁸"],
+        "9": ["9", "⁹"],
+        "0": ["0", "⁰", "ⁿ"],
+    ]
+
     /// The options for a held key, base first; nil when it holds nothing. `periodPunctuation`
-    /// adds the lab's `?` and `!` after the period's own options, where the key doesn't
-    /// already hold them (Spanish's `!` and `?` keys hold ¡ and ¿).
+    /// makes the period's `periodSymbols`; `numberRow` is a key of the number row, whose digits
+    /// hold `numberRowHolds` where the language has none of its own (Spanish's 1º and 1ª);
+    /// `alternate` is the symbol in the key's corner (`KeyboardLayout.heldSymbol`), offered
+    /// right after the key's own, on a key that holds nothing else too.
     static func options(
         for base: String,
         uppercase: Bool,
         language: KeyboardLanguage = .english,
         letters: KeyboardLetterLayout? = nil,
-        periodPunctuation: Bool = false
+        periodPunctuation: Bool = false,
+        numberRow: Bool = false,
+        alternate: String? = nil
     ) -> [String]? {
         let key = base.lowercased()
-        guard var list = language.letterHolds(on: language.offered(letters))[key] ?? language.symbolHolds[key] ?? symbols[key] else {
-            return nil
-        }
-        if periodPunctuation, key == ".", !list.contains("?") {
-            list.append(contentsOf: ["!", "?"])
-        }
+        if periodPunctuation, key == "." { return periodSymbols }
+        let digitHolds = numberRow ? numberRowHolds[key] : nil
+        let held = language.letterHolds(on: language.offered(letters))[key] ?? language.symbolHolds[key] ?? digitHolds ?? symbols[key]
+        guard held != nil || alternate != nil else { return nil }
+        var list = held ?? [key]
         if uppercase, language == .greek {
             list.removeAll(where: greekWithoutCapitals.contains)
         }
+        if let alternate, !list.contains(alternate) { list.insert(alternate, at: 1) }
         guard list.count > 1 else { return nil }
         return uppercase ? list.map(upper) : list
     }
@@ -169,20 +192,22 @@ nonisolated enum AccentCatalog {
     }
 
     /// The options in the system keyboard's arrangement, when it's known for this key and
-    /// language; nil opens the list from the key toward the keyboard's middle.
+    /// language; nil opens the list from the key toward the keyboard's middle. `alternate` goes
+    /// right beside the key's own, on the side with more of the row, so the key's own stays near
+    /// the finger. The period's `periodSymbols` take two rows, nearest the key first.
     static func arrangement(
         for base: String,
         uppercase: Bool,
         language: KeyboardLanguage = .english,
         letters: KeyboardLetterLayout? = nil,
-        periodPunctuation: Bool = false
+        periodPunctuation: Bool = false,
+        alternate: String? = nil
     ) -> AccentArrangement? {
         let key = base.lowercased()
+        // Eleven cells in one row would be too narrow, and far from the key, on an iPhone.
+        if periodPunctuation, key == "." { return AccentMenu.padArrangement(periodSymbols, opensLeft: true) }
         guard let order = displayOrder(for: language)[key],
-              let options = options(
-                  for: key, uppercase: false, language: language, letters: letters,
-                  periodPunctuation: periodPunctuation
-              ) else { return nil }
+              let options = options(for: key, uppercase: false, language: language, letters: letters) else { return nil }
         var rows = order.split(separator: "|").map { $0.split(separator: " ").map(String.init) }
         let all = rows.flatMap { $0 }
         guard all.count == options.count, Set(all) == Set(options) else { return nil }
@@ -191,7 +216,15 @@ nonisolated enum AccentCatalog {
             guard rows.joined().count > 1 else { return nil }
         }
         guard let baseRow = rows.firstIndex(where: { $0.contains(key) }),
-              let baseColumn = rows[baseRow].firstIndex(of: key) else { return nil }
+              var baseColumn = rows[baseRow].firstIndex(of: key) else { return nil }
+        if let alternate, !all.contains(alternate) {
+            if baseColumn * 2 >= rows[baseRow].count {
+                rows[baseRow].insert(alternate, at: baseColumn)
+                baseColumn += 1
+            } else {
+                rows[baseRow].insert(alternate, at: baseColumn + 1)
+            }
+        }
         let shown = uppercase ? rows.map { $0.map(upper) } : rows
         return AccentArrangement(rows: shown, baseRow: baseRow, baseColumn: baseColumn)
     }

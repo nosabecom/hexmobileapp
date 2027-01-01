@@ -594,6 +594,22 @@ nonisolated final class FootprintPeak: @unchecked Sendable {
 @available(iOS 26.0, *)
 enum KeyboardTranscription {
     static func transcribe(_ url: URL, hints: [String], audioSeconds: Double) async throws -> (String, SpeechLanguage, String) {
+        if GodseyeServerSettings().isEnabled, let wavData = try? Data(contentsOf: url) {
+            do {
+                let transcript = try await GodseyeServerClient().transcribe(wavData: wavData)
+                let text = transcript.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !text.isEmpty {
+                    let localeID = LanguageSettings().effectiveDictationLanguage ?? Locale.current.identifier
+                    let language = SpeechLanguage(locale: Locale(identifier: localeID), module: .speech)
+                    noteLanguage(language)
+                    let modelLabel = transcript.model ?? GodseyeServerSettings().syncedActiveModel
+                    let engine = modelLabel.isEmpty ? "Godseye" : "Godseye (\(modelLabel))"
+                    return (text, language, engine)
+                }
+            } catch {
+                KeyboardProbeLog.shared.write("godseye: unavailable (\(error.localizedDescription)); falling back to on-device")
+            }
+        }
         if CohereNanoSettings().isEnabled,
            let cohere = await KeyboardCohereNano.shared.transcribe(url, audioSeconds: audioSeconds) {
             noteLanguage(cohere.language)

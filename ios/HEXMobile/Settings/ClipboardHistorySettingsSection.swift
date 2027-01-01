@@ -1,8 +1,9 @@
 import SwiftUI
 import UIKit
 
-/// Settings › Labs › Keyboard › Clipboard history card (OFF by default).
-/// Single master switch; turning it ON reveals retention, Paste access note, and Clear controls
+/// Settings › Labs › Keyboard › Clipboard history card (on until turned off; the switch is
+/// in Settings › Keyboard › Clipboard & Text Shortcuts too).
+/// Single master switch; ON, it shows retention, Paste access note, and Clear controls
 /// inline in the same card. Turning it OFF stops reading and deletes all stored clipboard clips.
 struct ClipboardHistorySettingsSection: View {
     @Environment(\.openURL) private var openURL

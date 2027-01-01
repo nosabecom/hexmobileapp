@@ -65,6 +65,7 @@ extension FullKeyboardView {
                 isEnabled: history || (model.hasFullAccess && !hidesPasteInPasswordField && clipboard.holdsText),
                 isNew: hasUnpastedCopy
             ),
+            .textEditing: StripToolsView.Offer(label: String(localized: "Text editing")),
             .style: StripToolsView.Offer(label: String(localized: "Style"), value: model.style.label),
             .translate: StripToolsView.Offer(
                 label: String(localized: "Translation"),
@@ -94,6 +95,9 @@ extension FullKeyboardView {
             }
             noteFreshCopy()
             refreshTools()
+        case .textEditing:
+            openTextEditingPanel()
+            closeTools(animated: false)
         case .style:
             showToolMenu(.style, scope: .style)
         case .translate:

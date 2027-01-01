@@ -408,3 +408,94 @@ final class ClipboardCardCell: UITableViewCell {
         onDelete?()
     }
 }
+
+/// A Text Shortcut in `ClipboardPanelView`'s Shortcuts tab: its trigger on a badge, then the text a
+/// tap types.
+@MainActor
+final class TextShortcutCell: UITableViewCell {
+    static let reuseID = "text-shortcut"
+
+    private let cardView = UIView()
+    private let badge = UIView()
+    private let triggerLabel = UILabel()
+    private let expansionLabel = UILabel()
+    private var leadingConstraint: NSLayoutConstraint!
+    private var trailingConstraint: NSLayoutConstraint!
+    private var palette = FullKeyboardPalette(isDark: false)
+
+    override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
+        super.init(style: style, reuseIdentifier: reuseIdentifier)
+        selectionStyle = .none
+        backgroundColor = .clear
+        contentView.backgroundColor = .clear
+        isAccessibilityElement = true
+        accessibilityTraits = .button
+        accessibilityHint = String(localized: "Tap to insert")
+
+        cardView.layer.cornerRadius = 11
+        cardView.layer.cornerCurve = .continuous
+        badge.layer.cornerRadius = 6
+        badge.layer.cornerCurve = .continuous
+        triggerLabel.font = .monospacedSystemFont(ofSize: 12.5, weight: .semibold)
+        triggerLabel.lineBreakMode = .byTruncatingTail
+        triggerLabel.setContentHuggingPriority(.required, for: .horizontal)
+        expansionLabel.font = .systemFont(ofSize: 13.5, weight: .regular)
+        expansionLabel.numberOfLines = 2
+        expansionLabel.lineBreakMode = .byTruncatingTail
+        expansionLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        for view in [cardView, badge, triggerLabel, expansionLabel] {
+            view.translatesAutoresizingMaskIntoConstraints = false
+        }
+        contentView.addSubview(cardView)
+        cardView.addSubview(badge)
+        badge.addSubview(triggerLabel)
+        cardView.addSubview(expansionLabel)
+
+        leadingConstraint = cardView.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 8)
+        trailingConstraint = cardView.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -8)
+        let cardBottom = cardView.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -2.5)
+        cardBottom.priority = UILayoutPriority(999)
+        NSLayoutConstraint.activate([
+            leadingConstraint,
+            trailingConstraint,
+            cardView.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 2.5),
+            cardBottom,
+            cardView.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
+
+            badge.leadingAnchor.constraint(equalTo: cardView.leadingAnchor, constant: 10),
+            badge.centerYAnchor.constraint(equalTo: cardView.centerYAnchor),
+            badge.widthAnchor.constraint(lessThanOrEqualTo: cardView.widthAnchor, multiplier: 0.4),
+            triggerLabel.leadingAnchor.constraint(equalTo: badge.leadingAnchor, constant: 7),
+            triggerLabel.trailingAnchor.constraint(equalTo: badge.trailingAnchor, constant: -7),
+            triggerLabel.topAnchor.constraint(equalTo: badge.topAnchor, constant: 4),
+            triggerLabel.bottomAnchor.constraint(equalTo: badge.bottomAnchor, constant: -4),
+
+            expansionLabel.leadingAnchor.constraint(equalTo: badge.trailingAnchor, constant: 10),
+            expansionLabel.trailingAnchor.constraint(equalTo: cardView.trailingAnchor, constant: -12),
+            expansionLabel.topAnchor.constraint(equalTo: cardView.topAnchor, constant: 8),
+            expansionLabel.bottomAnchor.constraint(equalTo: cardView.bottomAnchor, constant: -8),
+        ])
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    func configure(shortcut: TextShortcutEntry, palette: FullKeyboardPalette, sideInset: CGFloat) {
+        self.palette = palette
+        leadingConstraint.constant = sideInset
+        trailingConstraint.constant = -sideInset
+        cardView.backgroundColor = palette.keyFill
+        badge.backgroundColor = palette.functionFill
+        triggerLabel.text = shortcut.trigger
+        triggerLabel.textColor = palette.keyText
+        expansionLabel.text = shortcut.expansion
+        expansionLabel.textColor = palette.keyText
+        accessibilityLabel = "\(shortcut.trigger), \(shortcut.expansion)"
+    }
+
+    override func setHighlighted(_ highlighted: Bool, animated: Bool) {
+        super.setHighlighted(highlighted, animated: animated)
+        cardView.backgroundColor = highlighted ? palette.keyPressedFill : palette.keyFill
+    }
+}

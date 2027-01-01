@@ -83,6 +83,7 @@ extension FullKeyboardView {
         callout.show(nil, label: "")
         accentCallout.isHidden = true
         fillEmojiPanel()
+        addKaomojiButton(to: panel)
         setNeedsLayout()
         layoutIfNeeded()
         lastEmojiPanelLatency = CACurrentMediaTime() - started
@@ -100,6 +101,8 @@ extension FullKeyboardView {
         panel.tearDown()
         panel.removeFromSuperview()
         emojiPanel = nil
+        kaomojiButton = nil
+        kaomojiRow = nil
         for view in [plane, stripView, hexKey] as [UIView] {
             view.isHidden = false
             view.alpha = 1
@@ -327,11 +330,74 @@ extension FullKeyboardView {
                 ? layout.key(.emoji)?.frame.offsetBy(dx: 0, dy: lift)
                 : nil
         }
+        layoutKaomoji()
         let inset = layout.horizontalInset
         // Centred on the strip's words' line, as the emoji panel's top row.
         let band = m.stripLineBand
         emojiSearchField?.frame = CGRect(x: inset, y: m.stripTop + lift + band.top, width: bounds.width - 2 * inset, height: band.height)
         emojiResults?.frame = CGRect(x: inset + m.side, y: 0, width: bounds.width - 2 * (inset + m.side), height: lift)
+    }
+
+    // MARK: - Kaomoji
+
+    /// The button at the end of the panel's top row. Kaomoji are text, not entries of the emoji
+    /// index, so they have a row of their own rather than a section of the grid.
+    private func addKaomojiButton(to panel: EmojiPanelView) {
+        let button = UIButton(type: .custom)
+        button.accessibilityLabel = String(localized: "Kaomoji")
+        button.layer.cornerRadius = 10
+        button.layer.cornerCurve = .continuous
+        button.addAction(UIAction { [weak self] _ in self?.toggleKaomoji() }, for: .touchUpInside)
+        // Under the panel's pop-ups.
+        panel.insertSubview(button, aboveSubview: panel.suggestionRow)
+        kaomojiButton = button
+        styleKaomoji()
+    }
+
+    private func toggleKaomoji() {
+        guard let panel = emojiPanel else { return }
+        keyFeedback()
+        if let row = kaomojiRow {
+            row.removeFromSuperview()
+            kaomojiRow = nil
+            panel.suggestionRow.isHidden = false
+        } else {
+            let row = KaomojiRowView()
+            row.onPick = { [weak self] text in
+                self?.keyFeedback()
+                self?.engine.insertEmoji(text, source: "kaomoji")
+            }
+            panel.insertSubview(row, aboveSubview: panel.suggestionRow)
+            kaomojiRow = row
+            panel.suggestionRow.isHidden = true
+        }
+        styleKaomoji()
+        setNeedsLayout()
+    }
+
+    func styleKaomoji() {
+        kaomojiRow?.palette = palette
+        guard let button = kaomojiButton else { return }
+        let isOn = kaomojiRow != nil
+        button.setAttributedTitle(NSAttributedString(string: "^_^", attributes: [
+            .font: UIFont.systemFont(ofSize: 13, weight: .semibold),
+            .foregroundColor: isOn ? palette.textBase : palette.textMuted,
+        ]), for: .normal)
+        button.backgroundColor = isOn ? palette.selectFill : palette.chipFill
+        button.accessibilityTraits = isOn ? [.button, .selected] : .button
+    }
+
+    /// The button takes the end of the panel's suggestion row, and the kaomoji the rest of it.
+    private func layoutKaomoji() {
+        guard let panel = emojiPanel, let button = kaomojiButton else { return }
+        panel.layoutIfNeeded()
+        var row = panel.suggestionRow.frame
+        let size = CGSize(width: 44, height: max(0, min(36, row.height - 8)))
+        let end = panel.bounds.width - panel.horizontalInset - panel.metrics.side
+        row.size.width = max(0, end - size.width - 6 - row.minX)
+        panel.suggestionRow.frame = row
+        button.frame = CGRect(x: end - size.width, y: row.midY - size.height / 2, width: size.width, height: size.height)
+        kaomojiRow?.frame = row
     }
 
     // MARK: - Strip
@@ -412,5 +478,66 @@ extension FullKeyboardView {
             routedTarget.insertText(String(character))
         }
         refreshEmojiSearch()
+    }
+}
+
+/// The emoji panel's kaomoji: a row of faces made of characters that scrolls sideways.
+@MainActor
+final class KaomojiRowView: UIScrollView {
+    static let faces = [
+        "^_^", "(^o^)", "(≧▽≦)", "(◕‿◕)", "(｡♥‿♥｡)", "ヽ(•‿•)ノ", "¯\\_(ツ)_/¯", "(づ｡◕‿‿◕｡)づ",
+        "ʕ•ᴥ•ʔ", "(=^･ω･^=)", "(•_•)", "(¬_¬)", "( ͡° ͜ʖ ͡°)", "(⌐■_■)", "(╥﹏╥)", "(T_T)", ">_<",
+        "(╯°□°)╯︵ ┻━┻", "┬─┬ノ( º _ ºノ)", "(ง •̀_•́)ง", "\\(^o^)/", "m(_ _)m", "(￣ー￣)", "(*´ω｀*)",
+    ]
+
+    var onPick: ((String) -> Void)?
+    var palette = FullKeyboardPalette(isDark: false) { didSet { if palette != oldValue { applyPalette() } } }
+    private var chips: [UIButton] = []
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        // Gaps between the faces take touches too.
+        backgroundColor = .keyboardTouchFill
+        showsHorizontalScrollIndicator = false
+        showsVerticalScrollIndicator = false
+        delaysContentTouches = false
+        hideEdgeEffects()
+        for face in Self.faces {
+            let chip = UIButton(type: .custom)
+            chip.setTitle(face, for: .normal)
+            chip.titleLabel?.font = .systemFont(ofSize: 14.5)
+            chip.layer.cornerRadius = 8
+            chip.layer.cornerCurve = .continuous
+            chip.addAction(UIAction { [weak self] _ in self?.onPick?(face) }, for: .touchUpInside)
+            addSubview(chip)
+            chips.append(chip)
+        }
+        applyPalette()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    /// A swipe that starts on a face scrolls the row.
+    override func touchesShouldCancel(in view: UIView) -> Bool { true }
+
+    private func applyPalette() {
+        for chip in chips {
+            chip.setTitleColor(palette.textBase, for: .normal)
+            chip.backgroundColor = palette.chipFill
+        }
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let height = max(0, min(32, bounds.height - 6))
+        var x: CGFloat = 0
+        for chip in chips {
+            let width = max(38, ceil(chip.titleLabel?.intrinsicContentSize.width ?? 0) + 18)
+            chip.frame = CGRect(x: x, y: (bounds.height - height) / 2, width: width, height: height)
+            x += width + 6
+        }
+        let size = CGSize(width: max(0, x - 6), height: bounds.height)
+        if contentSize != size { contentSize = size }
     }
 }

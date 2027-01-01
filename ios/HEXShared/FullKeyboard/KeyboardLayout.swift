@@ -42,7 +42,7 @@ nonisolated struct KeyboardKey: Equatable, Sendable {
     /// punctuation keys (<, > and :).
     var shifted: String?
     /// What pulling the key down types, drawn small above its label: Apple's key flicks on a
-    /// docked iPad (`KeyboardFlicks`); nil elsewhere.
+    /// docked iPad, or Samsung's symbols with the number row (`KeyboardFlicks`); nil elsewhere.
     var flick: String?
 
     var character: String? {
@@ -404,7 +404,8 @@ nonisolated struct KeyboardMetrics: Equatable, Sendable {
 
     /// `windowInset` is how far iOS set the keyboard in from each side of the screen (the Duo).
     /// `pad` is the iPad keyboard to draw, nil on an iPhone. `numberRow` adds Settings ›
-    /// Keyboard › Number row's band above row 1, on an iPhone only (the iPad keeps Apple's rows).
+    /// Keyboard › Number row's band above row 1, on an iPhone and a docked iPad (a floating one
+    /// keeps Apple's rows: iPadOS fixes its size).
     /// `joinsUnfoldedKeyboard` is Settings › Labs › Join the keyboard when unfolded: the
     /// Duo unfolded upright draws its joined rows rather than the split keyboard's.
     static func `for`(
@@ -421,7 +422,7 @@ nonisolated struct KeyboardMetrics: Equatable, Sendable {
             orientation, innerWidth: innerWidth, posture: posture, windowInset: windowInset,
             phoneSize: phoneSize, pad: pad, joinsUnfoldedKeyboard: joinsUnfoldedKeyboard
         )
-        return numberRow && pad == nil ? rows.withNumberRow() : rows
+        return numberRow && pad != .floating ? rows.withNumberRow() : rows
     }
 
     /// The number row's pitch as a share of the letter rows': Apple's iPhone keyboard has no
@@ -762,7 +763,9 @@ nonisolated struct KeyboardLayout: Equatable, Sendable {
                 commaPeriodKeys: self.commaPeriodKeys,
                 noCommaKey: self.noCommaKey
             )
-            self.keys = built.keys
+            var keys = built.keys
+            if Self.carriesSymbols(metrics, layer: layer, language: language) { KeyboardFlicks.addSamsungSymbols(to: &keys) }
+            self.keys = keys
             self.split = built.split
         } else {
             var built = Self.buildKeys(
@@ -782,9 +785,12 @@ nonisolated struct KeyboardLayout: Equatable, Sendable {
                 commaPeriodKeys: self.commaPeriodKeys,
                 noCommaKey: self.noCommaKey
             )
-            // Settings › Labs › Numbers on row 1: an iPhone's top-row letters flick 1 to 0 (a
-            // docked iPad's flicks come from its own rows, `KeyboardPadRows`).
-            if posture == .phone, metrics.pad == nil, orientation == .portrait, KeyboardFlicks.onPhone {
+            // With the number row, English letters carry Samsung's symbols. Else Settings › Labs ›
+            // Numbers on row 1: an iPhone's top-row letters flick 1 to 0 (a docked iPad's flicks
+            // come from its own rows, `KeyboardPadRows`).
+            if Self.carriesSymbols(metrics, layer: layer, language: language) {
+                KeyboardFlicks.addSamsungSymbols(to: &built)
+            } else if posture == .phone, metrics.pad == nil, orientation == .portrait, KeyboardFlicks.onPhone {
                 KeyboardFlicks.addPhoneDigits(to: &built, layer: layer)
             }
             self.keys = built
@@ -795,11 +801,12 @@ nonisolated struct KeyboardLayout: Equatable, Sendable {
     var isSplit: Bool { split != nil }
 
     /// Whether this layout's keys carry key flicks and a pull down types them: a docked iPad
-    /// with Settings › Keyboard › Key flicks on, or an upright iPhone with Settings › Labs ›
+    /// or any keyboard with Samsung's symbols (`carriesSymbols`) while Settings › Keyboard › Key
+    /// flicks is on, or an upright iPhone with Settings › Labs ›
     /// Numbers on row 1 on (`KeyboardFlicks.onPhone`). Turned, the phone's 32 pt keys leave no
-    /// room for a label and its digit. Every other layout never starts a flick.
+    /// room for a digit over its label. Every other layout never starts a flick.
     var flicksHere: Bool {
-        if metrics.pad?.isDocked == true { return KeyboardFlicks.isEnabled }
+        if metrics.pad?.isDocked == true || carriesSymbols { return KeyboardFlicks.isEnabled }
         return KeyboardFlicks.onPhone && metrics.pad == nil && posture == .phone && orientation == .portrait
     }
 

@@ -167,7 +167,15 @@ def _resolve_openai_model(requested_model, store, default_model):
             return candidate
         except ValueError:
             pass
-    return store.loaded or store.preferred(default_model)
+    return store.active_model(default_model)
+
+
+def _resolve_model(requested_model, store, default_model):
+    """Resolve X-Hex-Model. Missing, blank or "auto" follows the shared active model."""
+    candidate = (requested_model or '').strip()
+    if candidate and candidate.lower() != 'auto':
+        return candidate
+    return store.active_model(default_model) if store is not None else default_model
 
 
 def wav_duration_ms(data):
@@ -281,7 +289,7 @@ def make_server(
             if path == '/postprocess' and postprocessor is not None:
                 return self.reply(200, postprocessor.public_config(detect_ollama=True))
             if path == '/models' and store is not None:
-                return self.reply(200, {'models': store.catalog()})
+                return self.reply(200, {'active_model': store.active_model(model_name), 'models': store.catalog()})
             if path == '/logs/stats' and corpus_logger is not None:
                 return self.reply(200, corpus_logger.stats())
             if path == '/logs/export' and corpus_logger is not None:
@@ -300,6 +308,7 @@ def make_server(
             if path != '/health':
                 return self.reply(404, {'error': 'Not found'})
             payload = {'model': store.loaded if store else model_name,
+                       'active_model': store.active_model(model_name) if store else model_name,
                        'ready': store.loaded is not None if store else True,
                        'corpus_logging': bool(corpus_logger and corpus_logger.enabled)}
             if postprocessor is not None:
@@ -324,6 +333,8 @@ def make_server(
                     return self.reply(408, {'error': 'Upload timed out'})
                 except OSError:
                     return self.reply(503, {'error': 'Could not save post-processing settings'})
+            if self.path == '/models/active' and store is not None:
+                return self._set_active_model()
             if self.path != '/customizations' or customizations is None:
                 return self.reply(404, {'error': 'Not found'})
             # A connection with an unread body cannot be reused safely.
@@ -347,6 +358,31 @@ def make_server(
                 self.reply(408, {'error': 'Upload timed out'})
             except OSError:
                 self.reply(503, {'error': 'Could not save customizations'})
+
+        def _set_active_model(self):
+            """Deliberately switch the model shared by every device."""
+            self.close_connection = True
+            try:
+                data = self.read_json(4096)
+                if data is None:
+                    return
+            except (ValueError, UnicodeError):
+                return self.reply(400, {'error': 'Invalid JSON request'})
+            except (TimeoutError, ConnectionError):
+                return self.reply(408, {'error': 'Request timed out'})
+            if not isinstance(data, dict) or not isinstance(data.get('model'), str):
+                return self.reply(400, {'error': 'Expected {"model": "..."}'})
+            model_id = data['model'].strip()
+            try:
+                # 400 rather than 404: clients read 404 as a server without this route.
+                # prepare() rejects unknown or missing models before unloading the current one.
+                loaded = store.prepare(model_id)
+            except ValueError as error:
+                return self.reply(400, {'error': str(error)})
+            except Exception:
+                logging.exception('Active model switch failed')
+                return self.reply(503, {'error': 'Model preparation failed'})
+            return self.reply(200, {'active_model': model_id, 'ready': True, 'loaded': loaded})
 
         def do_POST(self):
             if not self.authorized():
@@ -427,10 +463,12 @@ def make_server(
                     return self.reply(400, {'error': 'Prepare takes no audio or body'})
                 started = time.perf_counter()
                 try:
-                    model_id = self.headers.get('X-Hex-Model', model_name)
                     if postprocessor is not None:
                         postprocessor.warm_in_background()
-                    loaded = store.prepare(model_id)
+                    # Resolve under the lock so a switch in progress cannot be undone.
+                    with store.compute:
+                        model_id = _resolve_model(self.headers.get('X-Hex-Model'), store, model_name)
+                        loaded = store.prepare(model_id)
                     return self.reply(200, {'ready': True, 'model': model_id, 'loaded': loaded,
                                            'prepare_ms': round((time.perf_counter()-started)*1000)})
                 except ValueError as error:
@@ -476,13 +514,17 @@ def make_server(
                     return self.reply(400, {'error': 'Incomplete request'})
                 rms = validate_wav(data)
                 audio_ms = wav_duration_ms(data)
-                model_id = self.headers.get('X-Hex-Model', model_name)
+                requested_model = self.headers.get('X-Hex-Model')
                 transcript_style = self.headers.get('X-Hex-Transcript-Style')
                 language = self.headers.get('X-Hex-Language')
-                raw_text = '' if rms < 0.001 else (
-                    store(data, model_id, transcript_style=transcript_style, language=language)
-                    if store else transcribe(data)
-                )
+                if store is None or rms < 0.001:
+                    # Silence never loads a model, so report the shared one rather than the request.
+                    model_id = _resolve_model(None if store else requested_model, store, model_name)
+                    raw_text = '' if rms < 0.001 else transcribe(data)
+                else:
+                    with store.compute:
+                        model_id = _resolve_model(requested_model, store, model_name)
+                        raw_text = store(data, model_id, transcript_style=transcript_style, language=language)
                 cust_snapshot = None
                 if customizations is not None:
                     try:
@@ -505,7 +547,7 @@ def make_server(
                     text = postprocess_result['text']
                 server_ms = round((time.perf_counter()-started)*1000)
                 transcription_id = uuid.uuid4().hex
-                payload = {'text': text, 'server_ms': server_ms, 'transcription_id': transcription_id}
+                payload = {'text': text, 'model': model_id, 'server_ms': server_ms, 'transcription_id': transcription_id}
                 if postprocess_result is not None:
                     payload['raw_text'] = raw_text
                     payload['postprocessed'] = postprocess_result['postprocessed']
@@ -583,17 +625,21 @@ def make_server(
                     return self.reply(400, {'error': 'Missing file field'})
                 rms = validate_wav(audio_data, max_seconds=MAX_OPENAI_SECONDS)
                 audio_ms = wav_duration_ms(audio_data)
-                resolved_model = _resolve_openai_model(fields.get('model'), store, model_name)
                 transcript_style = (
                     fields.get('transcript_style') or self.headers.get('X-Hex-Transcript-Style') or ''
                 ).strip() or None
                 language = (
                     fields.get('language') or self.headers.get('X-Hex-Language') or ''
                 ).strip() or None
-                raw_text = '' if rms < 0.001 else (
-                    store(audio_data, resolved_model, transcript_style=transcript_style, language=language)
-                    if store else transcribe(audio_data)
-                )
+                if store is None or rms < 0.001:
+                    resolved_model = _resolve_openai_model(fields.get('model'), store, model_name)
+                    raw_text = '' if rms < 0.001 else transcribe(audio_data)
+                else:
+                    with store.compute:
+                        resolved_model = _resolve_openai_model(fields.get('model'), store, model_name)
+                        raw_text = store(
+                            audio_data, resolved_model, transcript_style=transcript_style, language=language
+                        )
                 text = raw_text
                 raw_pp = fields.get('postprocess')
                 if raw_pp is None:

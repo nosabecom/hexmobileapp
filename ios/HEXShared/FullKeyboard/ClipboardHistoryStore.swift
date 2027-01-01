@@ -1,6 +1,7 @@
 import Foundation
 
-/// App Group settings for Settings › Labs › Keyboard › Clipboard history (OFF by default).
+/// App Group settings for Settings › Labs › Keyboard › Clipboard history and
+/// Settings › Keyboard › Clipboard & Text Shortcuts (on until turned off).
 @MainActor
 struct ClipboardHistorySettings {
     private enum Key {
@@ -17,9 +18,9 @@ struct ClipboardHistorySettings {
         self.defaults = defaults
     }
 
-    /// OFF by default like every new opt-in Lab.
+    /// On until turned off.
     var isEnabled: Bool {
-        get { defaults?.bool(forKey: Key.enabled) ?? false }
+        get { defaults?.object(forKey: Key.enabled) as? Bool ?? true }
         nonmutating set { defaults?.set(newValue, forKey: Key.enabled) }
     }
 
@@ -340,9 +341,9 @@ final class ClipboardHistoryStore {
         switch filter {
         case .dictations:
             entries.contains { $0.kind == .dictation && !$0.pinned }
-        case .pinned:
+        case .pinned, .shortcuts:
             false
-        case .all, .links:
+        case .all, .clips, .links:
             entries.contains { $0.kind == .clip && !$0.pinned }
         }
     }
@@ -352,6 +353,10 @@ final class ClipboardHistoryStore {
         switch filter {
         case .all:
             return active
+        case .clips:
+            return active.filter { $0.kind == .clip }
+        case .shortcuts:
+            return []
         case .pinned:
             return active.filter(\.pinned)
         case .links:

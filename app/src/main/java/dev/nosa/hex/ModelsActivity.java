@@ -13,7 +13,7 @@ public class ModelsActivity extends HexActivity {
   private LinearLayout rows;
   private TextView status, cleanupSummary;
   private final Handler handler = new Handler(Looper.getMainLooper());
-  private boolean visible, loading;
+  private boolean visible, loading, switching;
   private String rendered = "";
   private final Runnable refresh = () -> load();
 
@@ -168,22 +168,20 @@ public class ModelsActivity extends HexActivity {
   void render(JSONArray models) {
     String key =
         models.toString()
-            + Prefs.get(this).getString("model", "parakeet_unified_en")
+            + Prefs.model(this)
             + Prefs.local(this)
             + Prefs.transcriptStyle(this)
             + Prefs.autoLanguage(this);
-    if (key.equals(rendered)) return;
+    if (switching || key.equals(rendered)) return;
     rendered = key;
     rows.removeAllViews();
-    status.setText("Connected through your configured server");
+    status.setText("Connected · the active model is shared by all your devices");
     for (int i = 0; i < models.length(); i++) {
       JSONObject m = models.optJSONObject(i);
       if (m == null) continue;
       String id = m.optString("id");
       boolean installed = m.optBoolean("installed"),
-          active =
-              id.equals(Prefs.get(this).getString("model", "parakeet_unified_en"))
-                  && !Prefs.local(this);
+          active = id.equals(Prefs.model(this)) && !Prefs.local(this);
       LinearLayout card = new LinearLayout(this);
       card.setOrientation(LinearLayout.VERTICAL);
       card.setPadding(dp(18), dp(12), dp(18), dp(14));
@@ -264,9 +262,37 @@ public class ModelsActivity extends HexActivity {
       action.setOnClickListener(
           v -> {
             if (installed) {
-              Prefs.get(this).edit().putString("model", id).putBoolean("local", false).apply();
-              RemoteTranscriber.prepareInBackground(this);
-              render(models);
+              if (switching) return;
+              switching = true;
+              action.setEnabled(false);
+              action.setText("Switching…");
+              new Thread(
+                      () -> {
+                        boolean switched = false;
+                        try {
+                          RemoteTranscriber.setActiveModel(this, id);
+                          Prefs.get(this).edit().putBoolean("local", false).apply();
+                          switched = true;
+                        } catch (Exception ignored) {
+                        }
+                        final boolean done = switched;
+                        runOnUiThread(
+                            () -> {
+                              switching = false;
+                              rendered = "";
+                              if (!visible) return;
+                              if (!done)
+                                Toast.makeText(
+                                        this,
+                                        "Could not switch models. Check the connection.",
+                                        Toast.LENGTH_LONG)
+                                    .show();
+                              render(models);
+                              handler.removeCallbacks(refresh);
+                              load();
+                            });
+                      })
+                  .start();
             } else {
               action.setEnabled(false);
               action.setText("Starting download…");

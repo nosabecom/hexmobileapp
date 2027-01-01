@@ -209,23 +209,23 @@ struct KeyboardSettingsPage: View {
 
                     SettingsDivider()
 
-                    if Self.runsOnIPad {
-                        SettingsToggleRow(
-                            title: String(localized: "Key flicks"),
-                            detail: String(localized: "Pull a key down to type the character above its letter"),
-                            isOn: binding(\.keyFlicks)
-                        )
-                    } else {
-                        SettingsToggleRow(
-                            title: String(localized: "Number row"),
-                            detail: String(localized: "Shows 1 to 0 above the letters"),
-                            isOn: binding(\.numberRow)
-                        )
-                    }
+                    SettingsToggleRow(
+                        title: String(localized: "Number row"),
+                        detail: String(localized: "Shows 1 to 0 above the letters"),
+                        isOn: binding(\.numberRow)
+                    )
+
+                    SettingsDivider()
+
+                    SettingsToggleRow(
+                        title: String(localized: "Key flicks"),
+                        detail: String(localized: "Shows alternate symbols on keys; pull down or long-press to type them"),
+                        isOn: binding(\.keyFlicks)
+                    )
                 }
             }
 
-            // Typing: autocorrect, swipe, vocabulary.
+            // Typing: autocorrect, swipe, vocabulary, clipboard and text shortcuts.
             if fullKeyboard {
                 SettingsSectionHeader(title: "Typing")
 
@@ -271,6 +271,10 @@ struct KeyboardSettingsPage: View {
                     SettingsDivider()
 
                     KeyboardVocabularyRow()
+
+                    SettingsDivider()
+
+                    ClipboardShortcutsSettingsRow()
                 }
             }
 

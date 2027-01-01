@@ -1,6 +1,6 @@
 import UIKit
 
-/// Settings › Labs › Keyboard › Clipboard history inside `FullKeyboardView`, mirroring
+/// Clipboard history and Text Shortcuts (Settings › Keyboard) inside `FullKeyboardView`, mirroring
 /// `FullKeyboardView+Emoji.swift`: swaps `ClipboardPanelView` over the strip and key plane at the
 /// exact same frame/height so the keyboard never jumps height.
 @MainActor
@@ -89,12 +89,14 @@ extension FullKeyboardView {
             return
         }
         if emojiPanel != nil { closeEmojiPanel() }
+        closeTextEditingPanel()
         engine.commitHangulComposition()
         typingLog?.ui("clipboard_history_open")
         dismissStyleMenu()
         plane.cancelAllTouches()
 
         clipboardStore.reload()
+        TextShortcutStore.shared.reload()
 
         let panel = ClipboardPanelView()
         panel.palette = palette
@@ -111,6 +113,9 @@ extension FullKeyboardView {
         }
         panel.onInsertClean = { [weak self] entry in
             self?.insertFromClipboardHistory(ClipboardCleaner.cleanForPaste(entry.text), clean: true)
+        }
+        panel.onInsertShortcut = { [weak self] shortcut in
+            self?.insertFromClipboardHistory(shortcut.expansion, clean: false)
         }
         panel.onTogglePin = { [weak self] id in
             guard let self else { return }
@@ -136,6 +141,13 @@ extension FullKeyboardView {
         }
         panel.onRefresh = { [weak self] in
             guard let self else { return }
+            // The reader passes over Hex's own copies; asked to save one, keep it.
+            if self.clipboard.isOwnedCopy(changeCount: UIPasteboard.general.changeCount),
+               self.model.hasFullAccess, !self.isSensitiveClipboardField {
+                if let text = KeyboardClipboardTracker.read() { self.clipboardStore.addClip(text) }
+                self.refreshClipboardPanelIfOpen()
+                return
+            }
             self.configureClipboardReader()
             self.clipboardReader.checkIfChanged(force: true)
         }
@@ -189,6 +201,7 @@ extension FullKeyboardView {
         clipboardStore.prune()
         panel.update(
             store: clipboardStore,
+            shortcuts: TextShortcutStore.shared.entries,
             hasFullAccess: model.hasFullAccess,
             pasteAccessNeedsAllow: clipboardStore.settings.pasteAccessNeedsAllow,
             isReading: clipboardReader.isReading

@@ -134,6 +134,18 @@ final class KeyboardKeyPlaneView: UIView {
             return glyphAlpha > 0
         }
 
+        // A Samsung theme's opaque board, from the strip down: the plane lies over the strip,
+        // whose words and tools stay on iOS's glass.
+        if let board = palette.boardBackdropFill {
+            let top = layout.metrics.stripTop + layout.metrics.stripHeight
+            let bottom = max(bounds.maxY, layout.totalHeight)
+            let area = CGRect(x: 0, y: top, width: bounds.width, height: max(0, bottom - top)).intersection(rect)
+            if !area.isEmpty {
+                context.setFillColor(board.cgColor)
+                context.fill(area)
+            }
+        }
+
         for key in layout.keys {
             guard key.frame.intersects(rect), !deleteSliderKeys.contains(key.frame) else { continue }
             context.setAlpha(keycapAlpha)
@@ -152,7 +164,10 @@ final class KeyboardKeyPlaneView: UIView {
                 continue
             case .character:
                 // The pressed key stays in place, grey, under iOS 27's floating pop-up.
-                let fill = pressed.contains(key.kind) ? palette.keyHeldFill : palette.keyFill
+                let special = drawsAsSpecialKey(key)
+                let fill = pressed.contains(key.kind)
+                    ? (special ? palette.functionHeldFill : palette.keyHeldFill)
+                    : (special ? palette.modifierFill : palette.keyFill)
                 context.fillKeycap(frame, fill: fill, shadow: palette.keyShadow, radius: radius)
                 guard showGlyphs() else { continue }
                 if let upper = key.shifted, let lower = key.character, layout.metrics.pad?.isDocked == true {
@@ -161,6 +176,10 @@ final class KeyboardKeyPlaneView: UIView {
                     let half = labelFrame.height / 2
                     drawText(upper, in: CGRect(x: labelFrame.minX, y: labelFrame.minY + 0.2 * half, width: labelFrame.width, height: half), font: font, color: palette.keyText)
                     drawText(lower, in: CGRect(x: labelFrame.minX, y: labelFrame.midY - 0.2 * half, width: labelFrame.width, height: half), font: font, color: palette.keyText)
+                    continue
+                }
+                if let symbol = layout.heldSymbol(for: key) {
+                    drawSymbolKey(key, symbol: symbol, in: labelFrame, isLandscape: isLandscape, labelScale: labelScale)
                     continue
                 }
                 if let flick = key.flick, layout.flicksHere {
@@ -181,14 +200,15 @@ final class KeyboardKeyPlaneView: UIView {
                 )
             case .returnKey:
                 let isPressed = pressed.contains(.returnKey) && returnIsEnabled
-                let isAction = returnStyle.isAction && !hideGlyphs
+                // A Samsung theme's return key has the action colour whatever it does.
+                let isAction = (returnStyle.isAction || palette.specialKeyFill != nil) && !hideGlyphs
                 let activeAction = isAction && returnIsEnabled
                 let fill: UIColor = if activeAction {
                     isPressed ? palette.actionPressedFill : palette.actionFill
                 } else if isAction {
                     palette.actionDisabledFill
                 } else {
-                    isPressed ? palette.functionHeldFill : palette.keyFill
+                    isPressed ? palette.functionHeldFill : palette.modifierFill
                 }
                 let ink: UIColor = if !returnIsEnabled {
                     palette.returnDisabledInk
@@ -210,7 +230,7 @@ final class KeyboardKeyPlaneView: UIView {
             case .shift:
                 let shift = engine.shift
                 let isPressed = pressed.contains(.shift)
-                context.fillKeycap(frame, fill: isPressed ? palette.functionHeldFill : palette.keyFill, shadow: palette.keyShadow, radius: radius)
+                context.fillKeycap(frame, fill: isPressed ? palette.functionHeldFill : palette.modifierFill, shadow: palette.keyShadow, radius: radius)
                 guard showGlyphs() else { continue }
                 let symbol = switch shift.state {
                 case .off: shift.isHeld ? "shift.fill" : "shift"
@@ -220,12 +240,13 @@ final class KeyboardKeyPlaneView: UIView {
                 drawSymbol(symbol, in: labelFrame, color: palette.keyText, pointSize: isLandscape ? 18 : 19, yOffset: isLandscape ? -0.16 : 0.67)
             case .delete:
                 let lit = pressed.contains(.delete)
-                context.fillKeycap(frame, fill: lit ? palette.functionHeldFill : palette.keyFill, shadow: palette.keyShadow, radius: radius)
+                context.fillKeycap(frame, fill: lit ? palette.functionHeldFill : palette.modifierFill, shadow: palette.keyShadow, radius: radius)
                 guard showGlyphs() else { continue }
                 drawSymbol(lit ? "delete.left.fill" : "delete.left", in: labelFrame, color: palette.keyText, pointSize: isLandscape ? 18.5 : 19, yOffset: isLandscape ? -0.16 : 0.33)
             case .layerSwitch:
                 let lit = pressed.contains(key.kind)
-                context.fillKeycap(frame, fill: lit ? palette.keyHeldFill : palette.keyFill, shadow: palette.keyShadow, radius: radius)
+                let litFill = palette.specialKeyFill == nil ? palette.keyHeldFill : palette.functionHeldFill
+                context.fillKeycap(frame, fill: lit ? litFill : palette.modifierFill, shadow: palette.keyShadow, radius: radius)
                 guard showGlyphs() else { continue }
                 var style = isLandscape
                     ? (key.label == "123" && key.row == 3 ? LabelStyle(size: 15.5, weight: UIFont.Weight(rawValue: -0.05), yOffset: 0)
@@ -239,18 +260,18 @@ final class KeyboardKeyPlaneView: UIView {
                 drawText(key.label, in: labelFrame, font: style.font, color: palette.keyText, yOffset: style.yOffset)
             case .globe:
                 let lit = pressed.contains(.globe)
-                context.fillKeycap(frame, fill: lit ? palette.functionHeldFill : palette.keyFill, shadow: palette.keyShadow, radius: radius)
+                context.fillKeycap(frame, fill: lit ? palette.functionHeldFill : palette.modifierFill, shadow: palette.keyShadow, radius: radius)
                 guard showGlyphs() else { continue }
                 drawSymbol("globe", in: labelFrame, color: palette.keyText, pointSize: isLandscape ? 16 : 19, yOffset: isLandscape ? 0 : -1)
             case .emoji:
                 let lit = pressed.contains(.emoji)
-                let fill = lit ? palette.functionHeldFill : palette.keyFill
+                let fill = lit ? palette.functionHeldFill : palette.modifierFill
                 context.fillKeycap(frame, fill: fill, shadow: palette.keyShadow, radius: radius)
                 guard showGlyphs() else { continue }
                 drawEmojiFace(in: labelFrame, diameter: isLandscape ? 18 : 19, context: context, keyFill: fill)
             case .dismiss:
                 let lit = pressed.contains(.dismiss)
-                context.fillKeycap(frame, fill: lit ? palette.functionHeldFill : palette.keyFill, shadow: palette.keyShadow, radius: radius)
+                context.fillKeycap(frame, fill: lit ? palette.functionHeldFill : palette.modifierFill, shadow: palette.keyShadow, radius: radius)
                 guard showGlyphs() else { continue }
                 drawSymbol("keyboard.chevron.compact.down", in: labelFrame, color: palette.keyText, pointSize: 19, yOffset: 0)
             }
@@ -325,6 +346,11 @@ final class KeyboardKeyPlaneView: UIView {
         return CGRect(x: x0, y: y0, width: x1 - x0, height: y1 - y0)
     }
 
+    /// The letters page's comma and period, which a Samsung theme fills as special keys.
+    private func drawsAsSpecialKey(_ key: KeyboardKey) -> Bool {
+        palette.specialKeyFill != nil && engine.layout.layer == .letters && (key.character == "," || key.character == ".")
+    }
+
     /// A character key's label, as the key draws it without a flick: the letter's own style, or
     /// the symbol's.
     private func drawCharacterLabel(_ key: KeyboardKey, in frame: CGRect, isLandscape: Bool, labelScale: CGFloat, color: UIColor? = nil) {
@@ -357,8 +383,7 @@ final class KeyboardKeyPlaneView: UIView {
     /// middle: the letter keeps its own size and place, the digit sits small above it, and a pull
     /// brings the digit down over the letter, which fades, to Apple's flick sizes for a 43 pt key.
     private func drawFlickKey(_ key: KeyboardKey, flick: String, in frame: CGRect, isLandscape: Bool, labelScale: CGFloat) {
-        let pulled = engine.touches.values.first { $0.key.kind == key.kind && $0.flick != nil }?.flick ?? 0
-        let p = UIAccessibility.isReduceMotionEnabled ? (pulled >= KeyboardFlicks.commitProgress ? 1 : 0) : pulled
+        let p = shownPull(of: key)
         let size: CGFloat
         let centre: CGFloat
         if engine.layout.metrics.pad?.isDocked == true {
@@ -383,6 +408,37 @@ final class KeyboardKeyPlaneView: UIView {
         let flickFrame = CGRect(x: frame.minX, y: centre - frame.height / 2, width: frame.width, height: frame.height)
         let color = palette.keyText.withAlphaComponent(0.45 + 0.55 * min(1, 2 * p))
         drawText(flick, in: flickFrame, font: UIFont.systemFont(ofSize: size, weight: .regular), color: color)
+    }
+
+    /// How far `key`'s flick is drawn along its way, 0 to 1; with Reduce Motion, all or nothing.
+    private func shownPull(of key: KeyboardKey) -> CGFloat {
+        let pulled = engine.touches.values.first { $0.key.kind == key.kind && $0.flick != nil }?.flick ?? 0
+        return UIAccessibility.isReduceMotionEnabled ? (pulled >= KeyboardFlicks.commitProgress ? 1 : 0) : pulled
+    }
+
+    /// An English letter under the number row, as One UI draws it (`docs/s21-bubble.png`): the
+    /// letter a little below the key's middle and its symbol small and muted in the top-right
+    /// corner, a fifth of the way down. Pulled, the symbol comes to the middle as the letter fades.
+    private func drawSymbolKey(_ key: KeyboardKey, symbol: String, in frame: CGRect, isLandscape: Bool, labelScale: CGFloat) {
+        let p = shownPull(of: key)
+        // An iPad's taller keys take a larger letter; the phone's keep their own size.
+        let scale = engine.layout.metrics.pad?.isDocked == true ? min(1.25, frame.height / 50) : labelScale
+        if p < 1 {
+            drawCharacterLabel(
+                key, in: frame.offsetBy(dx: 0, dy: 0.06 * frame.height), isLandscape: isLandscape, labelScale: scale,
+                color: palette.keyText.withAlphaComponent(max(0, 1 - 2 * p))
+            )
+        }
+        let cornerSize = min(16, max(9, 0.25 * frame.height))
+        let cornerWidth = (symbol as NSString).size(withAttributes: [.font: UIFont.systemFont(ofSize: cornerSize)]).width
+        let corner = CGPoint(x: frame.maxX - min(6, 0.11 * frame.width) - cornerWidth / 2, y: frame.minY + 0.2 * frame.height)
+        let centre = CGPoint(x: corner.x + (frame.midX - corner.x) * p, y: corner.y + (frame.midY - corner.y) * p)
+        drawText(
+            symbol,
+            in: CGRect(x: centre.x - frame.width / 2, y: centre.y - frame.height / 2, width: frame.width, height: frame.height),
+            font: .systemFont(ofSize: cornerSize + (21 * scale - cornerSize) * p),
+            color: p > 0 ? palette.keyText.withAlphaComponent(0.45 + 0.55 * min(1, 2 * p)) : palette.keyHintInk
+        )
     }
 
     private func drawText(_ text: String, in frame: CGRect, font: UIFont, color: UIColor, yOffset: CGFloat = 0) {
@@ -786,8 +842,10 @@ final class KeyboardKeyPlaneView: UIView {
 
     func moved(id: Int, sample: TypingLogTouchSample) {
         // Check row-2-to-space downward retargeting BEFORE swipe promotion so a low row-2
-        // thumb slide onto Space never flashes the swipe trail.
-        if swipe?.owns(id) != true,
+        // thumb slide onto Space never flashes the swipe trail. A flick already far enough to type
+        // its character keeps its key, as the engine's own order has it (`touchMoved`).
+        let hasFlicked = (engine.touches[id]?.flick ?? 0) >= KeyboardFlicks.commitProgress
+        if swipe?.owns(id) != true, !hasFlicked,
            let touch = engine.touches[id],
            let space = engine.rowTwoSlideToSpace(touch, at: sample.point) {
             swipe?.forget(id)
@@ -798,6 +856,7 @@ final class KeyboardKeyPlaneView: UIView {
             typingLog?.touch(.moved, id: id, sample: sample, key: space.key, under: engine.layout.hitTest(sample.point))
             return
         }
+        releaseFlickToSwipe(id: id, at: sample.point)
         // A letter touch that went past the swipe threshold moves the trail, not the keys.
         if let swipe, swipe.moved(id: id, to: sample.point, time: sample.timestamp) {
             cancelAccentTimer(for: id)
@@ -820,6 +879,21 @@ final class KeyboardKeyPlaneView: UIView {
             stopDeleteRepeat()
             updateDeleteSlider(for: swipe)
         }
+    }
+
+    /// A swipe whose word starts downward ("in", "know") looks like a flick at first, and a touch
+    /// that flicks never swipes. Once the finger has wandered sideways, or gone down past any pull,
+    /// the flick lets go, so the stroke (kept from its first point) can become a swipe.
+    private func releaseFlickToSwipe(id: Int, at point: CGPoint) {
+        guard let swipe, engine.allowsSwipes, var touch = engine.touches[id], touch.flick != nil else { return }
+        let dx = abs(point.x - touch.startPoint.x)
+        let dy = point.y - touch.startPoint.y
+        let metrics = engine.layout.metrics
+        let wanders = dx > swipe.threshold / 2 && dx > dy / 2
+        let overshoots = dy > 1.5 * (metrics.keyHeight + metrics.rowGap)
+        guard wanders || overshoots else { return }
+        touch.flick = nil
+        engine.touches[id] = touch
     }
 
     func ended(id: Int, sample: TypingLogTouchSample) {

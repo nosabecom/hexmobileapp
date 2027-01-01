@@ -29,8 +29,6 @@ targets:
       - package: FluidAudio
       - target: HEXKeyboard
         embed: true
-      - target: HEXWidgets
-        embed: true
     configFiles:
       Debug: HEXMobile/Feedback.xcconfig
       Release: HEXMobile/Feedback.xcconfig

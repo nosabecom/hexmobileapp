@@ -59,6 +59,7 @@ struct DictationSettingsPage: View {
     @State private var speechModel = SpeechModelChoice.current
     /// Keep mic warm stays on the page once picked, even Off where it would hide.
     @State private var keepsWarmRow = false
+    @State private var showsGodseye = false
 
     private var showsStyleFormatting: Bool {
         dictation.style != .verbatim
@@ -313,6 +314,14 @@ struct DictationSettingsPage: View {
                 }
             }
             .id(Self.speechModelRow)
+
+            SettingsCard {
+                Button { showsGodseye = true } label: {
+                    SettingsLinkLabel(title: String(localized: "Godseye server"), icon: "server.rack")
+                }
+                .buttonStyle(.plain)
+            }
+            .navigationDestination(isPresented: $showsGodseye) { GodseyeServerSettingsView() }
 
             // Keep mic warm and the microphone itself, apart from the speech model.
             SettingsSectionHeader(title: "Microphone")

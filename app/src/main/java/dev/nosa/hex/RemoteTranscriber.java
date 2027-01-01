@@ -29,8 +29,8 @@ final class RemoteTranscriber {
     ScriptTransforms.prewarmInBackground(context);
     if (Prefs.local(context) || Prefs.endpoint(context).isBlank()) return;
     Context app = context.getApplicationContext();
-    String model = Prefs.get(app).getString("model", "parakeet_unified_en");
-    String key = Prefs.endpoint(app) + "/" + model;
+    String server = Prefs.endpoint(app);
+    String key = server + "/" + Prefs.model(app);
     long now = android.os.SystemClock.elapsedRealtime();
     if (preparing || (key.equals(preparedKey) && now - lastPrepare < 15000)) return;
     preparing = true;
@@ -43,8 +43,9 @@ final class RemoteTranscriber {
                 HttpURLConnection conn = connect(app, "/prepare");
                 try {
                   conn.setRequestMethod("POST");
-                  conn.setRequestProperty("X-Hex-Model", model);
-                  read(conn);
+                  addModelHeader(app, conn);
+                  JSONObject response = new JSONObject(read(conn));
+                  saveModel(app, server, modelId(response, "model"));
                   success = true;
                 } finally {
                   conn.disconnect();
@@ -60,6 +61,32 @@ final class RemoteTranscriber {
             },
             "hex-prepare")
         .start();
+  }
+
+  /** Normally omitted, so the server uses the one model shared by every device. */
+  private static void addModelHeader(Context c, HttpURLConnection conn) {
+    String model = Prefs.model(c);
+    if (Prefs.needsModelHeader(c) && !model.isEmpty())
+      conn.setRequestProperty("X-Hex-Model", model);
+  }
+
+  private static String modelId(JSONObject json, String key) {
+    String id = json.isNull(key) ? "" : json.optString(key, "");
+    return id.matches("[a-z0-9_]+") ? id : "";
+  }
+
+  private static void saveModel(Context c, String server, String id) {
+    // Ignore an answer from a server the user has since switched away from.
+    if (id.isEmpty() || id.equals(Prefs.model(c)) || !server.equals(Prefs.endpoint(c))) return;
+    Prefs.get(c).edit().putString("model", id).apply();
+  }
+
+  private static void saveModelSharing(Context c, String server, boolean shared) {
+    if (!server.equals(Prefs.endpoint(c)) || shared != Prefs.needsModelHeader(c)) return;
+    var edit = Prefs.get(c).edit();
+    if (shared) edit.remove("modelHeaderEndpoint");
+    else edit.putString("modelHeaderEndpoint", server);
+    edit.apply();
   }
 
   private static HttpURLConnection connect(Context c, String path) throws Exception {
@@ -80,9 +107,64 @@ final class RemoteTranscriber {
   }
 
   static org.json.JSONArray models(Context c) throws Exception {
+    String server = Prefs.endpoint(c);
     HttpURLConnection conn = connect(c, "/models");
     try {
-      return new JSONObject(read(conn)).getJSONArray("models");
+      JSONObject response = new JSONObject(read(conn));
+      org.json.JSONArray models = response.getJSONArray("models");
+      boolean shared = response.has("active_model");
+      String active = modelId(response, "active_model");
+      for (int i = 0; !shared && i < models.length(); i++) {
+        JSONObject model = models.optJSONObject(i);
+        if (model != null && model.optBoolean("loaded")) active = modelId(model, "id");
+      }
+      saveModelSharing(c, server, shared);
+      saveModel(c, server, active);
+      return models;
+    } finally {
+      conn.disconnect();
+    }
+  }
+
+  /**
+   * Switches the model for every device. Call this only when the user picks one: it makes the
+   * server unload the current model.
+   */
+  static void setActiveModel(Context c, String id) throws Exception {
+    if (!id.matches("[a-z0-9_]+")) throw new IOException("Invalid model");
+    String server = Prefs.endpoint(c);
+    HttpURLConnection conn = connect(c, "/models/active");
+    boolean shared;
+    try {
+      byte[] body = new JSONObject().put("model", id).toString().getBytes(StandardCharsets.UTF_8);
+      conn.setRequestMethod("PUT");
+      conn.setReadTimeout(180000);
+      conn.setDoOutput(true);
+      conn.setRequestProperty("Content-Type", "application/json");
+      // An older server answers 404 without reading the body, so this socket can't be reused.
+      conn.setRequestProperty("Connection", "close");
+      conn.setFixedLengthStreamingMode(body.length);
+      try (OutputStream out = conn.getOutputStream()) {
+        out.write(body);
+      }
+      shared = conn.getResponseCode() != 404;
+      if (shared) read(conn);
+    } finally {
+      conn.disconnect();
+    }
+    if (!shared) prepareModel(c, id);
+    saveModelSharing(c, server, shared);
+    saveModel(c, server, id);
+  }
+
+  /** How servers without /models/active switch models. */
+  private static void prepareModel(Context c, String id) throws Exception {
+    HttpURLConnection conn = connect(c, "/prepare");
+    try {
+      conn.setRequestMethod("POST");
+      conn.setReadTimeout(180000);
+      conn.setRequestProperty("X-Hex-Model", id);
+      read(conn);
     } finally {
       conn.disconnect();
     }
@@ -100,10 +182,15 @@ final class RemoteTranscriber {
   }
 
   static String health(Context c) throws Exception {
+    String server = Prefs.endpoint(c);
     HttpURLConnection conn = connect(c, "/health");
     try {
       JSONObject json = new JSONObject(read(conn));
-      String summary = "Connected · " + json.getString("model");
+      boolean shared = json.has("active_model");
+      String active = modelId(json, shared ? "active_model" : "model");
+      saveModelSharing(c, server, shared);
+      saveModel(c, server, active);
+      String summary = "Connected · " + (active.isEmpty() ? "no model loaded" : active);
       if (json.optBoolean("postprocess_ready")) {
         String provider = json.optString("postprocess_provider", "");
         if (!provider.isEmpty()) summary += " · AI cleanup (" + provider + ")";
@@ -219,7 +306,7 @@ final class RemoteTranscriber {
   }
 
   static String transcribe(Context c, byte[] wav) throws Exception {
-    return transcribe(c, wav, Prefs.get(c).getString("model", "parakeet_unified_en"));
+    return transcribe(c, wav, Prefs.model(c));
   }
 
   static String transcribe(Context c, byte[] wav, String model) throws Exception {
@@ -230,6 +317,10 @@ final class RemoteTranscriber {
     return transcribeDetailed(c, wav, model, "", "");
   }
 
+  /**
+   * {@code model} is only the name the caller showed when recording began. It is never sent: another
+   * device may have switched since, and sending it would switch everyone back.
+   */
   static TranscriptResult transcribeDetailed(
       Context c, byte[] wav, String model, String contextBefore, String contextAfter)
       throws Exception {
@@ -237,7 +328,7 @@ final class RemoteTranscriber {
     HttpURLConnection conn = connect(c, "/transcribe");
     try {
       conn.setRequestMethod("POST");
-      conn.setRequestProperty("X-Hex-Model", model);
+      addModelHeader(c, conn);
       conn.setRequestProperty("X-Hex-Transcript-Style", Prefs.transcriptStyle(c));
       conn.setRequestProperty("X-Hex-Language", Prefs.autoLanguage(c) ? "auto" : "en");
       boolean ai = Prefs.postprocessEnabled(c) && Prefs.postprocessAi(c);
@@ -270,6 +361,8 @@ final class RemoteTranscriber {
         out.write(wav);
       }
       JSONObject response = new JSONObject(read(conn));
+      if (response.has("model")) saveModelSharing(c, server, true);
+      saveModel(c, server, modelId(response, "model"));
       JSONObject settings = response.optJSONObject("customizations");
       if (settings != null && Customizations.enabled(c)) {
         try { Customizations.accept(c, settings, server); }

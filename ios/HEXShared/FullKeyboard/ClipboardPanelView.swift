@@ -1,6 +1,6 @@
 import UIKit
 
-/// In-keyboard Clipboard & dictation history panel (Settings › Labs › Keyboard › Clipboard history).
+/// In-keyboard Clipboard panel: recent copies, dictations and pinned clips, and the Text Shortcuts.
 /// Swaps cleanly over the strip and key plane at the exact same height as `EmojiPanelView` so the
 /// keyboard never jumps height when opening or closing.
 @MainActor
@@ -30,6 +30,7 @@ final class ClipboardPanelView: UIView, UITableViewDataSource, UITableViewDelega
     var onClose: (() -> Void)?
     var onInsert: ((ClipboardEntry) -> Void)?
     var onInsertClean: ((ClipboardEntry) -> Void)?
+    var onInsertShortcut: ((TextShortcutEntry) -> Void)?
     var onTogglePin: ((UUID) -> Void)?
     var onDelete: ((UUID) -> Void)?
     var onClearUnpinned: ((ClipboardHistoryFilter) -> Void)?
@@ -40,6 +41,8 @@ final class ClipboardPanelView: UIView, UITableViewDataSource, UITableViewDelega
 
     private(set) var activeFilter: ClipboardHistoryFilter = .all
     private(set) var sections: [ClipboardSection] = []
+    /// What the Shortcuts tab lists.
+    private(set) var shortcuts: [TextShortcutEntry] = []
     private(set) var expandedID: UUID?
     private var confirmingClear = false
     private var clearConfirmWork: DispatchWorkItem?
@@ -53,7 +56,9 @@ final class ClipboardPanelView: UIView, UITableViewDataSource, UITableViewDelega
     private let filterScroll = UIScrollView()
     private let filterContainer = UIView()
     private var filterButtons: [ClipboardHistoryFilter: UIButton] = [:]
+    /// Save Clipboard: reads what's copied now and keeps it.
     private let refreshButton = UIButton(type: .custom)
+    private var showsLongSaveTitle = false
     private let refreshSpinner = UIActivityIndicatorView(style: .medium)
     private let clearButton = UIButton(type: .custom)
     private let topSeparator = UIView()
@@ -116,12 +121,7 @@ final class ClipboardPanelView: UIView, UITableViewDataSource, UITableViewDelega
             filterContainer.addSubview(button)
         }
 
-        refreshButton.setImage(
-            UIImage(systemName: "arrow.clockwise", withConfiguration: UIImage.SymbolConfiguration(pointSize: 13.5, weight: .medium)),
-            for: .normal
-        )
-        refreshButton.accessibilityLabel = String(localized: "Read clipboard")
-        refreshButton.layer.cornerRadius = 9
+        refreshButton.accessibilityLabel = String(localized: "Save clipboard")
         refreshButton.layer.cornerCurve = .continuous
         refreshButton.addTarget(self, action: #selector(handleRefresh), for: .touchUpInside)
         addSubview(refreshButton)
@@ -176,6 +176,7 @@ final class ClipboardPanelView: UIView, UITableViewDataSource, UITableViewDelega
         tableView.dataSource = self
         tableView.delegate = self
         tableView.register(ClipboardCardCell.self, forCellReuseIdentifier: ClipboardCardCell.reuseID)
+        tableView.register(TextShortcutCell.self, forCellReuseIdentifier: TextShortcutCell.reuseID)
         addSubview(tableView)
     }
 
@@ -199,11 +200,13 @@ final class ClipboardPanelView: UIView, UITableViewDataSource, UITableViewDelega
 
     func update(
         store: ClipboardHistoryStore,
+        shortcuts: [TextShortcutEntry],
         hasFullAccess: Bool,
         pasteAccessNeedsAllow: Bool,
         isReading: Bool = false
     ) {
         self.store = store
+        self.shortcuts = shortcuts
         self.hasFullAccess = hasFullAccess
         self.pasteAccessNeedsAllow = pasteAccessNeedsAllow
         isReadingClipboard = isReading
@@ -236,6 +239,7 @@ final class ClipboardPanelView: UIView, UITableViewDataSource, UITableViewDelega
         if let store {
             update(
                 store: store,
+                shortcuts: shortcuts,
                 hasFullAccess: hasFullAccess,
                 pasteAccessNeedsAllow: pasteAccessNeedsAllow,
                 isReading: isReadingClipboard
@@ -278,7 +282,7 @@ final class ClipboardPanelView: UIView, UITableViewDataSource, UITableViewDelega
 
     private func applyPalette() {
         backButton.tintColor = palette.textBase
-        refreshButton.tintColor = palette.textMuted
+        updateSaveButtonAppearance()
         refreshSpinner.color = palette.textMuted
         topSeparator.backgroundColor = palette.separator
         tipView.backgroundColor = palette.functionFill
@@ -305,9 +309,29 @@ final class ClipboardPanelView: UIView, UITableViewDataSource, UITableViewDelega
                 return out
             }
             button.configuration = config
-            button.backgroundColor = selected ? (palette.isDark ? palette.selectFill : palette.keyFill) : .clear
+            button.backgroundColor = selected ? palette.selectFill : .clear
             button.accessibilityTraits = selected ? [.button, .selected] : [.button]
         }
+    }
+
+    private func updateSaveButtonAppearance() {
+        var config = UIButton.Configuration.plain()
+        config.image = UIImage(
+            systemName: "plus",
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 10.5, weight: .bold)
+        )
+        config.imagePadding = 4
+        config.title = showsLongSaveTitle ? String(localized: "Save Clipboard") : String(localized: "Save")
+        config.titleLineBreakMode = .byTruncatingTail
+        config.baseForegroundColor = .white
+        config.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 9, bottom: 0, trailing: 10)
+        config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attrs in
+            var out = attrs
+            out.font = UIFont.systemFont(ofSize: 12.5, weight: .semibold)
+            return out
+        }
+        refreshButton.configuration = config
+        refreshButton.backgroundColor = palette.actionFill
     }
 
     private func updateClearButtonAppearance() {
@@ -350,7 +374,8 @@ final class ClipboardPanelView: UIView, UITableViewDataSource, UITableViewDelega
     }
 
     private var showsTip: Bool {
-        !hasFullAccess || pasteAccessNeedsAllow
+        // The shortcuts never read the clipboard.
+        activeFilter != .shortcuts && (!hasFullAccess || pasteAccessNeedsAllow)
     }
 
     private func updateTipContent() {
@@ -385,7 +410,7 @@ final class ClipboardPanelView: UIView, UITableViewDataSource, UITableViewDelega
     }
 
     private func updateEmptyState() {
-        let isEmpty = sections.isEmpty
+        let isEmpty = activeFilter == .shortcuts ? shortcuts.isEmpty : sections.isEmpty
         emptyContainer.isHidden = !isEmpty
         tableView.isHidden = isEmpty
         emptyTitleLabel.text = activeFilter.emptyTitle
@@ -435,14 +460,22 @@ final class ClipboardPanelView: UIView, UITableViewDataSource, UITableViewDelega
         )
         clearButton.layer.cornerRadius = confirmingClear ? pillH / 2 : 9
 
-        let refreshWidth: CGFloat = hasFullAccess ? 30 : 0
+        let longTitle = col.width >= 560
+        if longTitle != showsLongSaveTitle {
+            showsLongSaveTitle = longTitle
+            updateSaveButtonAppearance()
+        }
+        let refreshWidth: CGFloat = hasFullAccess
+            ? ceil(refreshButton.sizeThatFits(CGSize(width: 180, height: pillH)).width)
+            : 0
         let refreshGap: CGFloat = hasFullAccess ? 2 : 0
         refreshButton.frame = CGRect(
             x: clearButton.frame.minX - refreshGap - refreshWidth,
-            y: lineMidY - barHeight / 2,
+            y: lineMidY - pillH / 2,
             width: refreshWidth,
-            height: barHeight
+            height: pillH
         )
+        refreshButton.layer.cornerRadius = pillH / 2
         refreshSpinner.center = CGPoint(x: refreshButton.frame.midX, y: lineMidY)
 
         let filterLeading = backButton.frame.maxX + 2
@@ -568,14 +601,20 @@ final class ClipboardPanelView: UIView, UITableViewDataSource, UITableViewDelega
     // MARK: - UITableViewDataSource / Delegate
 
     func numberOfSections(in tableView: UITableView) -> Int {
-        sections.count
+        if activeFilter == .shortcuts { return shortcuts.isEmpty ? 0 : 1 }
+        return sections.count
     }
 
     func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
-        sections[section].entries.count
+        activeFilter == .shortcuts ? shortcuts.count : sections[section].entries.count
     }
 
     func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
+        if activeFilter == .shortcuts {
+            let cell = tableView.dequeueReusableCell(withIdentifier: TextShortcutCell.reuseID, for: indexPath)
+            (cell as? TextShortcutCell)?.configure(shortcut: shortcuts[indexPath.row], palette: palette, sideInset: cardSideInset)
+            return cell
+        }
         guard let cell = tableView.dequeueReusableCell(withIdentifier: ClipboardCardCell.reuseID, for: indexPath) as? ClipboardCardCell else {
             return UITableViewCell()
         }
@@ -614,6 +653,12 @@ final class ClipboardPanelView: UIView, UITableViewDataSource, UITableViewDelega
         return cell
     }
 
+    /// A clip's card takes its own taps; a shortcut's is the table's.
+    func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
+        guard activeFilter == .shortcuts, shortcuts.indices.contains(indexPath.row) else { return }
+        onInsertShortcut?(shortcuts[indexPath.row])
+    }
+
     func tableView(_ tableView: UITableView, heightForHeaderInSection section: Int) -> CGFloat {
         section == 0 ? 20 : 21
     }
@@ -624,7 +669,7 @@ final class ClipboardPanelView: UIView, UITableViewDataSource, UITableViewDelega
         let label = UILabel()
         label.font = .systemFont(ofSize: 11.5, weight: .semibold)
         label.textColor = palette.textMuted
-        label.text = sections[section].bucket.title
+        label.text = activeFilter == .shortcuts ? String(localized: "Tap to insert") : sections[section].bucket.title
         label.translatesAutoresizingMaskIntoConstraints = false
         header.addSubview(label)
         NSLayoutConstraint.activate([

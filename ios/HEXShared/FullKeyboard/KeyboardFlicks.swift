@@ -16,6 +16,10 @@ import CoreGraphics
 /// fades (none of it moves at 8 pt, about half way at 16 pt, all the way by 30 pt). A
 /// keyboard extension can't read Apple's switch (the Custom Keyboard guide: no access to the
 /// general keyboard settings), so Hex has its own (Settings › Keyboard › Key flicks).
+///
+/// With the number row on, English letters carry Samsung's symbols instead (`samsungSymbols`), on
+/// an iPhone too: drawn in the key's top-right corner, typed by the same pull or from a hold's
+/// callout.
 nonisolated enum KeyboardFlicks {
     /// Settings › Keyboard › Key flicks, set by the keyboard view from the App Group.
     nonisolated(unsafe) static var isEnabled = true
@@ -34,6 +38,20 @@ nonisolated enum KeyboardFlicks {
     /// How far a pull of `dy` points down has brought the character, 0 to 1.
     static func progress(pull dy: CGFloat) -> CGFloat {
         min(1, max(0, (dy - start) / travel))
+    }
+
+    /// The symbol over each English letter on a Galaxy S21's One UI keyboard with its number row
+    /// (`docs/s21-bubble.png`). Kept by letter, so QWERTZ, AZERTY and Dvorak carry them too.
+    static let samsungSymbols: [String: String] = [
+        "q": "+", "w": "×", "e": "÷", "r": "=", "t": "/", "y": "_", "u": "<", "i": ">", "o": "[", "p": "]",
+        "a": "!", "s": "@", "d": "#", "f": "$", "g": "%", "h": "&", "j": "*", "k": "(", "l": ")",
+        "z": "-", "x": "'", "c": "\"", "v": ":", "b": ";", "n": ",", "m": "?",
+    ]
+
+    static func addSamsungSymbols(to keys: inout [KeyboardKey]) {
+        for i in keys.indices {
+            if let letter = keys[i].character, let symbol = samsungSymbols[letter] { keys[i].flick = symbol }
+        }
     }
 
     private static let digits = "1234567890".map(String.init)

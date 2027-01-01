@@ -51,7 +51,7 @@ public class DictationService extends Service implements RecognitionListener {
     }
     session = requested;
     owner = requestedOwner;
-    engine = Prefs.local(this) ? "On-device" : Prefs.get(this).getString("model", "parakeet_unified_en");
+    engine = Prefs.local(this) ? "On-device" : Prefs.model(this);
     contextBefore = intent != null && intent.getStringExtra("contextBefore") != null
         ? intent.getStringExtra("contextBefore") : "";
     contextAfter = intent != null && intent.getStringExtra("contextAfter") != null

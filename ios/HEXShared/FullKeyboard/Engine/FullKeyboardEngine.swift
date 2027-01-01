@@ -204,9 +204,9 @@ final class FullKeyboardEngine {
     /// letters page offers `?` and `!` beside `…` (`AccentCatalog.options`), as SwiftKey's
     /// does and as Android's period already holds them.
     var periodPunctuation = false
-    /// Whether the keys have the number row's band: its switch is on and this is an iPhone (the
-    /// iPad keeps Apple's rows; `KeyboardMetrics.for`).
-    var hasNumberRow: Bool { showsNumberRow && pad == nil }
+    /// Whether the keys have the number row's band: its switch is on and this isn't a floating
+    /// iPad (`KeyboardMetrics.for`).
+    var hasNumberRow: Bool { showsNumberRow && pad != .floating }
     /// The letters, accents and spelling dictionary (Settings › Keyboard › Languages).
     var language: KeyboardLanguage = .english {
         didSet {
@@ -686,9 +686,10 @@ final class FullKeyboardEngine {
         guard (dx * dx + dy * dy).squareRoot() <= Self.accentSlop else { return false }
         // The 123 and #+= pages keep their own lists: the lab is the letters page's period.
         let punctuationOnPeriod = periodPunctuation && layerState.layer == .letters
+        let symbol = layout.heldSymbol(for: touch.key)
         guard let options = AccentCatalog.options(
             for: base, uppercase: isUppercase, language: layout.language, letters: layout.letters,
-            periodPunctuation: punctuationOnPeriod
+            periodPunctuation: punctuationOnPeriod, numberRow: touch.key.isNumberRow, alternate: symbol
         ), options.count > 1 else { return false }
         if let cell = layout.metrics.accentCellWidth {
             // Docked on an iPad: Apple's iPad menu, two rows, in place of the iPhone's arrangement.
@@ -699,7 +700,7 @@ final class FullKeyboardEngine {
             )
         } else if let arrangement = AccentCatalog.arrangement(
             for: base, uppercase: isUppercase, language: layout.language, letters: layout.letters,
-            periodPunctuation: punctuationOnPeriod
+            periodPunctuation: punctuationOnPeriod, alternate: symbol
         ) {
             activeAccentMenu = AccentMenu.build(
                 for: touch.key.frame,

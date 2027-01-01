@@ -2,7 +2,7 @@ import Foundation
 import UIKit
 import UniformTypeIdentifiers
 
-/// How long unpinned clipboard clips stay in Settings › Labs › Keyboard › Clipboard history.
+/// How long unpinned clipboard clips stay in Clipboard history.
 /// Pinned clips and recent dictations do not auto-expire on this timer.
 nonisolated enum ClipboardRetention: String, CaseIterable, Codable, Sendable {
     case oneHour = "1h"
@@ -32,31 +32,39 @@ nonisolated enum ClipboardRetention: String, CaseIterable, Codable, Sendable {
 /// Filter pills across the top of the in-keyboard Clipboard history panel.
 nonisolated enum ClipboardHistoryFilter: String, CaseIterable, Sendable {
     case all
-    case pinned
-    case links
+    case clips
     case dictations
+    case pinned
+    /// The Text Shortcuts (`TextShortcutStore`), not clipboard entries.
+    case shortcuts
+    case links
 
     var label: String {
         switch self {
         case .all: String(localized: "All")
-        case .pinned: String(localized: "Pinned")
-        case .links: String(localized: "Links")
+        case .clips: String(localized: "Clips")
         case .dictations: String(localized: "Dictations")
+        case .pinned: String(localized: "Pinned")
+        case .shortcuts: String(localized: "Shortcuts")
+        case .links: String(localized: "Links")
         }
     }
 
     var emptyTitle: String {
         switch self {
-        case .all: String(localized: "Nothing copied yet")
+        case .all, .clips: String(localized: "Nothing copied yet")
         case .pinned: String(localized: "Hold a clip to pin it")
         case .links: String(localized: "No links saved")
         case .dictations: String(localized: "No recent dictations")
+        case .shortcuts: String(localized: "No text shortcuts")
         }
     }
 
     var emptySubtitle: String? {
         switch self {
         case .all: String(localized: "Copy text or dictate to see it here")
+        case .clips: String(localized: "Copy text to see it here")
+        case .shortcuts: String(localized: "Add them in Hex › Keyboard")
         case .pinned, .links, .dictations: nil
         }
     }
